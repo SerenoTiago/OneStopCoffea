@@ -37,6 +37,14 @@ common_objects: &common_objects
     iso_working_point: "loose"
     max_mini_iso: 0.2
 
+  - module_name: PhotonMaker
+    input_col: Photon
+    output_col: goodPhoton
+    working_point: "tight"
+    min_pt: 100
+    max_abs_eta: 2.5
+    require_electron_veto: True
+
   - module_name: JetFilter
     input_col: Jet
     output_col: goodJet
@@ -82,6 +90,23 @@ common_objects: &common_objects
     input_col: htmissJet
     output_col: HTMiss
     output_phi_col: HTMissPhi
+
+  - module_name: IsoTrackMaker
+    input_col: IsoTrack
+    output_col: goodIsoTrack
+    htmiss_col: HTMiss
+    htmiss_phi_col: HTMissPhi
+    max_abs_eta: 2.4
+    max_mt: 100
+    min_lepton_track_pt: 5
+    min_hadron_track_pt: 10
+    max_lepton_track_iso: 0.2
+    max_hadron_track_iso: 0.1
+    min_from_pv: 2
+    max_abs_dxy: 0.2
+    max_abs_dz: 0.1
+    require_high_purity: True
+    require_pf_candidate: False
 
   - module_name: HTMissDeltaPhi
     jet_col: goodJet
@@ -237,7 +262,7 @@ common_histograms: &common_histograms
         start: -0.5
         stop: 6.5
         bins: 7
-  
+
   - module_name: SimpleHistogram
     hist_name: AK4HT  
     input_cols: [AK4HT]
@@ -309,7 +334,7 @@ analyzer:
   default_run_builder:
     strategy_name: NoSystematics
 
-  test:
+  susy_full_validation:
     - *common_objects
     - module_name: NObjFilter
       input_col: tightElectron
@@ -323,9 +348,11 @@ analyzer:
       min_count: 0
       max_count: 0
 
-    - module_name: PassAllSelection
-      selection_name: photon_veto_not_applied
-      warning: "Photon veto intentionally not applied in this first-pass implementation per advisor guidance. The CMS photon veto mainly keeps the analysis orthogonal to photon + MET SUSY searches and has minimal impact on signal efficiency."
+    - module_name: NObjFilter
+      input_col: goodPhoton
+      selection_name: zero_photon
+      min_count: 0
+      max_count: 0
 
     - module_name: NObjFilter
       input_col: goodJet
@@ -352,9 +379,11 @@ analyzer:
       dphi_prefix: DeltaPhiHTMissJet
       selection_name: htmiss_dphi
 
-    - module_name: PassAllSelection
-      selection_name: isolated_track_veto_not_applied
-      warning: "IsoTrack veto is not applied in hadronic_susy_testing: remote 2024 input branch availability has not been verified."
+    - module_name: NObjFilter
+      input_col: goodIsoTrack
+      selection_name: zero_iso_track
+      min_count: 0
+      max_count: 0
 
     - module_name: ScalarFilter
       input_col: SearchBin
@@ -374,14 +403,41 @@ location_priorities: [".*(T0|T1|T2).*","eos"]
 
 event_collections:
   - dataset: '2stop_1200_2024'
-    pipelines: 
-    - test
-  # - dataset: 'qcd*2024*'
-  #   pipelines:
-  #   - test
-  # - dataset: 'tt_hadronic*2024*'
-  #   pipelines:
-  #   - test
-  # - dataset: 'tt_semilep*2024'
-  #   pipelines:
-  #   - test
+    pipelines:
+    - susy_full_validation
+
+  - dataset: 'qcd*2024*'
+    pipelines:
+    - susy_full_validation
+
+  - dataset: 'tt_hadronic*2024*'
+    pipelines:
+    - susy_full_validation
+
+  - dataset: 'tt_semilep*2024'
+    pipelines:
+    - susy_full_validation
+  
+  - dataset: 'wjets*2024*'
+    pipelines:
+    - susy_full_validation
+
+  - dataset: 'zjets*2024*'
+    pipelines:
+    - susy_full_validation
+
+
+
+### Running through ./osca ###
+
+# Test run:
+# RUN=26-07-29_hadsusy_10k_DASsignaltest
+# ./osca run -e imm-10000 --max-sample-events 10000 configurations/hadronic_susy_testing.yaml "$RUN"
+
+# Full run:
+# tmux new -s hadsusy
+# RUN=26-07-29_hadsusy_full_photon_isotrack
+# ./osca run -e lpc-dask-condor-4G-100000 configurations/hadronic_susy_testing.yaml "$RUN"
+
+# Postprocessing:
+# ./osca postprocess configurations/hadronic_susy_testing_post.yaml "$RUN"/*.result --parallel 4
