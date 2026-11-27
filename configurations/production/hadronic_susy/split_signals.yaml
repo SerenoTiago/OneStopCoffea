@@ -154,6 +154,27 @@ selection: &selection
     max_abs_eta: 5.0
     selection_name: bad_jet_veto
 
+  # SUS-19-006 analysis-specific event cleaning (AN-2018/271 v7 l.444-462,
+  # p.23), restored 2026-11-27.  Analysis choices, not JME Run-3
+  # requirements.  Thresholds are the module defaults (hadronic_susy.py).
+  # Muon-jet filter: any Jet (no ID/eta cut) with pT > 200, muEF > 0.5 and
+  # dphi(jet, PFMET) > pi - 0.4 vetoes the event.
+  - module_name: MuonJetFilter
+    selection_name: muon_jet_filter
+
+  # Leading goodJet with neEmEF < 0.03 and dphi(j1, HTmiss) > pi - 0.4.
+  - module_name: LeadingJetNeutralEMFilter
+    selection_name: leading_jet_nef_filter
+
+  # Particle-flow failures: reject PFMET / CaloMET > 5.
+  - module_name: PFCaloMETRatioFilter
+    selection_name: pfcalo_met_ratio
+
+  # Forward jets: pass if HT5/HT < 1.2 or dphi(j1, HTmiss) >= 5.3 HT5/HT - 4.78
+  # (HT5 from htmissJet, abs(eta) < 5).
+  - module_name: ForwardJetHT5Filter
+    selection_name: forward_jet_ht5_filter
+
   - module_name: NObjFilter
     input_col: vetoElectron
     selection_name: zero_electron

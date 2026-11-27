@@ -205,14 +205,37 @@ class GoldenLumi(AnalyzerModule):
         return columns, []
 
 
+def check_noise_filter_flags(noise_flags, available, era_name=None):
+    """Raise unless every era noise filter is a stored ``Flag_*`` branch.
+
+    A missing flag must never be skipped silently, the list must not be empty,
+    and the aggregate ``Flag_METFilters`` must not be used (JME JMAR: it
+    includes deprecated filters; use the individual flags).
+    """
+    if not noise_flags:
+        raise RuntimeError(f"Era {era_name}: empty noise_filters list")
+    if "METFilters" in noise_flags:
+        raise RuntimeError(
+            f"Era {era_name}: Flag_METFilters must not be used; list the "
+            "individual recommended flags"
+        )
+    missing = [x for x in noise_flags if x not in set(available)]
+    if missing:
+        raise RuntimeError(
+            f"Era {era_name}: noise filter flag(s) {['Flag_' + x for x in missing]} "
+            "not in the input NanoAOD"
+        )
+
+
 @define
 class NoiseFilter(AnalyzerModule):
     """
-    Apply standard noise filters to data events.
+    Apply the era's JME noise filters (``era.noise_filters``) to data and
+    simulation alike (no sample-type restriction).
 
-    This analyzer combines multiple event-level noise flags and produces a
-    single selection column indicating events that pass all required noise
-    filters.
+    This analyzer combines the individual ``Flag_*`` branches with a logical
+    AND and produces a single selection column.  It raises if a listed flag
+    is missing from the input (see ``check_noise_filter_flags``).
 
     Parameters
     ----------
@@ -232,7 +255,9 @@ class NoiseFilter(AnalyzerModule):
     def run(self, columns, params):
         metadata = columns.metadata
         noise_flags = metadata["era"]["noise_filters"]
-        sel = ft.reduce(op.and_, [columns["Flag"][x] for x in noise_flags])
+        flags = columns["Flag"]
+        check_noise_filter_flags(noise_flags, ak.fields(flags), metadata["era"].get("name"))
+        sel = ft.reduce(op.and_, [flags[x] for x in noise_flags])
         addSelection(columns, self.selection_name, sel)
         return columns, []
 

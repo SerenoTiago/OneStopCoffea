@@ -570,3 +570,265 @@ class PassAllSelection(AnalyzerModule):
 
     def outputs(self, metadata):
         return [Column(("Selection", self.selection_name))]
+
+
+# ---------------------------------------------------------------------------
+# SUS-19-006 analysis-specific event cleaning (AN-2018/271 v7, Sec. 5,
+# "Event cleaning", l.444-462, p.23).  These are analysis choices restored to
+# keep the physics intent of the reference analysis; they are NOT JME Run-3
+# requirements (the JME noise filters are applied by ``NoiseFilter``).
+#
+# Each function returns a per-event bool "passes" array.  Inputs that make the
+# decision undefined (non-finite values, negative MET, ...) FAIL the filter and
+# are counted in a warning: a malformed event is never accepted silently.
+# ---------------------------------------------------------------------------
+
+# AN l.446-447: veto if any jet has pT > 200 GeV, muon energy fraction > 0.5
+# and dphi(jet, ETmiss) > pi - 0.4.
+MUON_JET_MIN_PT = 200.0
+MUON_JET_MIN_MUEF = 0.5
+MUON_JET_MIN_DPHI = np.pi - 0.4
+
+# AN l.450-451: veto if the leading jet has neutral EM energy fraction < 0.03
+# and dphi(j1, HTmiss) > pi - 0.4.
+LEADING_JET_MAX_NEEMEF = 0.03
+LEADING_JET_MIN_DPHI = np.pi - 0.4
+
+# AN l.452: reject events with PFMET / CaloMET > 5.
+MAX_PF_CALO_MET_RATIO = 5.0
+
+# AN l.453-458, Eq. (4): pass if HT5/HT < 1.2 or dphi(j1, HTmiss) >=
+# 5.3 HT5/HT - 4.78.
+HT5_RATIO_THRESHOLD = 1.2
+HT5_DPHI_SLOPE = 5.3
+HT5_DPHI_OFFSET = -4.78
+
+
+def _warn_invalid(name, invalid):
+    n = int(np.count_nonzero(invalid))
+    if n:
+        logger.warning(f"{name}: {n} event(s) with undefined inputs; they fail the filter.")
+
+
+def _np(x, dtype=np.float64):
+    return np.asarray(ak.to_numpy(x), dtype=dtype)
+
+
+def muon_jet_filter_mask(
+    jets,
+    met_phi,
+    min_pt=MUON_JET_MIN_PT,
+    min_muef=MUON_JET_MIN_MUEF,
+    min_dphi=MUON_JET_MIN_DPHI,
+):
+    """Per-event pass: no jet with pT > min_pt, muEF > min_muef and
+    dphi(jet, MET) > min_dphi.  ``jets`` must be the full jet collection (no
+    ID, eta or cleaning requirement), so the mismeasured-muon jets the filter
+    targets are not removed beforehand.  A jet above min_pt with a non-finite
+    pT, phi or muEF, or a non-finite MET phi in an event with such a jet,
+    fails the event."""
+    met_phi_jets = ak.broadcast_arrays(met_phi, jets.pt)[0]
+    dphi = delta_phi(jets.phi, met_phi_jets)
+    bad = (jets.pt > min_pt) & (jets.muEF > min_muef) & (dphi > min_dphi)
+    undefined = ~np.isfinite(jets.pt) | (
+        (jets.pt > min_pt)
+        & (~np.isfinite(jets.muEF) | ~np.isfinite(jets.phi) | ~np.isfinite(met_phi_jets))
+    )
+    invalid = _np(ak.any(undefined, axis=1), bool)
+    _warn_invalid("muon_jet_filter", invalid)
+    return ~_np(ak.any(bad, axis=1), bool) & ~invalid
+
+
+def pf_calo_met_ratio_mask(pf_met, calo_met, max_ratio=MAX_PF_CALO_MET_RATIO):
+    """Per-event pass: PFMET / CaloMET <= max_ratio (AN: reject if > 5).
+
+    No denominator regularization: CaloMET = 0 with PFMET > 0 is an infinite
+    ratio and fails; 0/0, negative or non-finite inputs are undefined and
+    fail."""
+    pf = _np(pf_met)
+    calo = _np(calo_met)
+    valid = (
+        np.isfinite(pf) & np.isfinite(calo) & (pf >= 0) & (calo >= 0)
+        & ~((pf == 0) & (calo == 0))
+    )
+    _warn_invalid("pfcalo_met_ratio", ~valid)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(calo > 0, pf / np.where(calo > 0, calo, 1.0), np.inf)
+    return valid & (ratio <= max_ratio)
+
+
+def leading_jet(jets):
+    """Highest-pT jet per event (None for events without jets), the same
+    ordering as ``leading_jet_delta_phi``."""
+    return ak.firsts(jets[ak.argsort(jets.pt, axis=1, ascending=False)])
+
+
+def leading_jet_nef_filter_mask(
+    jets,
+    htmiss_phi,
+    max_neemef=LEADING_JET_MAX_NEEMEF,
+    min_dphi=LEADING_JET_MIN_DPHI,
+):
+    """Per-event pass: NOT (leading jet neEmEF < max_neemef and
+    dphi(j1, HTmiss) > min_dphi).  Events without a jet pass (no leading
+    jet); a leading jet with non-finite neEmEF / phi or a non-finite HTmiss
+    phi fails."""
+    j1 = leading_jet(jets)
+    has_j1 = _np(~ak.is_none(j1), bool)
+    nef = _np(ak.fill_none(j1.neEmEF, np.nan))
+    dphi = _np(ak.fill_none(delta_phi(j1.phi, htmiss_phi), np.nan))
+    invalid = has_j1 & (~np.isfinite(nef) | ~np.isfinite(dphi))
+    _warn_invalid("leading_jet_nef_filter", invalid)
+    with np.errstate(invalid="ignore"):
+        bad = has_j1 & (nef < max_neemef) & (dphi > min_dphi)
+    return ~bad & ~invalid
+
+
+def ht5_ratio_mask(
+    ht,
+    ht5,
+    dphi_j1,
+    ratio_threshold=HT5_RATIO_THRESHOLD,
+    slope=HT5_DPHI_SLOPE,
+    offset=HT5_DPHI_OFFSET,
+):
+    """Per-event pass of AN Eq. (4): R = HT5/HT < 1.2 or
+    dphi(j1, HTmiss) >= 5.3 R - 4.78.
+
+    HT = HT5 = 0 (no jets) passes: there is no forward activity.  HT = 0
+    with HT5 > 0 is R = +inf, which fails (dphi(j1) cannot satisfy it).
+    Non-finite or negative HT / HT5, or R >= 1.2 with a non-finite dphi(j1),
+    fail."""
+    ht = _np(ht)
+    ht5 = _np(ht5)
+    dphi = _np(dphi_j1)
+    valid = np.isfinite(ht) & np.isfinite(ht5) & (ht >= 0) & (ht5 >= 0)
+    no_jets = valid & (ht == 0) & (ht5 == 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(ht > 0, ht5 / np.where(ht > 0, ht, 1.0), np.inf)
+        low_ratio = ratio < ratio_threshold
+        needs_dphi = valid & ~no_jets & ~low_ratio & (ht > 0)
+        valid = valid & ~(needs_dphi & ~np.isfinite(dphi))
+        dphi_ok = dphi >= slope * ratio + offset
+    _warn_invalid("forward_jet_ht5_filter", ~valid)
+    return valid & (no_jets | low_ratio | ((ht > 0) & dphi_ok))
+
+
+@define
+class MuonJetFilter(AnalyzerModule):
+    """SUS-19-006 muon-jet filter (AN-2018/271 l.444-447, p.23): reject the
+    event if any jet has pT > 200 GeV, muon energy fraction > 0.5 and
+    dphi(jet, MET) > pi - 0.4.  Event veto, no object removal.
+
+    ``jet_col`` must be the full ``Jet`` collection (no Jet ID / eta /
+    cleaning requirement).  MET is Type-1 PF MET (``PFMET``), the Run-2
+    ETmiss of the reference analysis."""
+
+    jet_col: Column = field(factory=lambda: Column("Jet"))
+    met_phi_col: Column = field(factory=lambda: Column("PFMET.phi"))
+    selection_name: str = "muon_jet_filter"
+    min_pt: float = MUON_JET_MIN_PT
+    min_muef: float = MUON_JET_MIN_MUEF
+    min_dphi: float = MUON_JET_MIN_DPHI
+
+    def run(self, columns, params):
+        sel = muon_jet_filter_mask(
+            columns[self.jet_col], columns[self.met_phi_col],
+            self.min_pt, self.min_muef, self.min_dphi,
+        )
+        addSelection(columns, self.selection_name, sel)
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.jet_col, self.met_phi_col]
+
+    def outputs(self, metadata):
+        return [Column(("Selection", self.selection_name))]
+
+
+@define
+class LeadingJetNeutralEMFilter(AnalyzerModule):
+    """SUS-19-006 leading-jet filter (AN-2018/271 l.448-451, p.23): reject the
+    event if the leading jet has neutral EM energy fraction < 0.03 and
+    dphi(j1, HTmiss) > pi - 0.4.  j1 is the leading jet of ``jet_col``
+    (``goodJet``, the jets of the analysis dphi variables)."""
+
+    jet_col: Column = field(factory=lambda: Column("goodJet"))
+    htmiss_phi_col: Column = field(factory=lambda: Column("HTMissPhi"))
+    selection_name: str = "leading_jet_nef_filter"
+    max_neemef: float = LEADING_JET_MAX_NEEMEF
+    min_dphi: float = LEADING_JET_MIN_DPHI
+
+    def run(self, columns, params):
+        sel = leading_jet_nef_filter_mask(
+            columns[self.jet_col], columns[self.htmiss_phi_col],
+            self.max_neemef, self.min_dphi,
+        )
+        addSelection(columns, self.selection_name, sel)
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.jet_col, self.htmiss_phi_col]
+
+    def outputs(self, metadata):
+        return [Column(("Selection", self.selection_name))]
+
+
+@define
+class PFCaloMETRatioFilter(AnalyzerModule):
+    """SUS-19-006 particle-flow failure filter (AN-2018/271 l.452, p.23):
+    reject the event if PFMET / CaloMET > 5.  Uses the stored Type-1 PF MET
+    (deliberately not PUPPI MET: the filter tests PF vs calorimeter
+    reconstruction) and CaloMET."""
+
+    pf_met_col: Column = field(factory=lambda: Column("PFMET.pt"))
+    calo_met_col: Column = field(factory=lambda: Column("CaloMET.pt"))
+    selection_name: str = "pfcalo_met_ratio"
+    max_ratio: float = MAX_PF_CALO_MET_RATIO
+
+    def run(self, columns, params):
+        sel = pf_calo_met_ratio_mask(
+            columns[self.pf_met_col], columns[self.calo_met_col], self.max_ratio
+        )
+        addSelection(columns, self.selection_name, sel)
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.pf_met_col, self.calo_met_col]
+
+    def outputs(self, metadata):
+        return [Column(("Selection", self.selection_name))]
+
+
+@define
+class ForwardJetHT5Filter(AnalyzerModule):
+    """SUS-19-006 forward-jet filter (AN-2018/271 l.453-462, Eq. 4, p.23):
+    pass if HT5/HT < 1.2 or dphi(j1, HTmiss) >= 5.3 HT5/HT - 4.78.
+
+    HT5 is the scalar pT sum of ``ht5_jet_col`` (``htmissJet``: pT > 30,
+    abs(eta) < 5, same Jet ID / exemption as the HT jets); HT is ``ht_col``
+    (sum over ``goodJet``, abs(eta) < 2.4); dphi(j1, HTmiss) is
+    ``dphi1_col`` (leading goodJet)."""
+
+    ht_col: Column = field(factory=lambda: Column("HT"))
+    ht5_jet_col: Column = field(factory=lambda: Column("htmissJet"))
+    dphi1_col: Column = field(factory=lambda: Column("DeltaPhiHTMissJet1"))
+    selection_name: str = "forward_jet_ht5_filter"
+    ratio_threshold: float = HT5_RATIO_THRESHOLD
+    slope: float = HT5_DPHI_SLOPE
+    offset: float = HT5_DPHI_OFFSET
+
+    def run(self, columns, params):
+        ht5 = ak.sum(columns[self.ht5_jet_col].pt, axis=1)
+        sel = ht5_ratio_mask(
+            columns[self.ht_col], ht5, columns[self.dphi1_col],
+            self.ratio_threshold, self.slope, self.offset,
+        )
+        addSelection(columns, self.selection_name, sel)
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.ht_col, self.ht5_jet_col, self.dphi1_col]
+
+    def outputs(self, metadata):
+        return [Column(("Selection", self.selection_name))]
