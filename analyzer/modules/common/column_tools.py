@@ -44,6 +44,29 @@ class Count(AnalyzerModule):
 
 
 @define
+class EventParity(AnalyzerModule):
+    """
+    Deterministic event-number parity: 0 for even, 1 for odd ``event``.
+
+    Splits a sample into two statistically independent halves, e.g. for
+    closure tests that derive a quantity on one half and test it on the other.
+    """
+
+    input_col: Column = field(factory=lambda: Column("event"))
+    output_col: Column = field(factory=lambda: Column("EventParity"))
+
+    def run(self, columns, params):
+        columns[self.output_col] = columns[self.input_col] % 2
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.input_col]
+
+    def outputs(self, metadata):
+        return [self.output_col]
+
+
+@define
 class PromoteIndex(AnalyzerModule):
     """
     Promote a fixed index of a nested collection to a top-level column.

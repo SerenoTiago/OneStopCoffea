@@ -232,6 +232,38 @@ class HTMissDeltaPhi(AnalyzerModule):
 
 
 @define
+class TransverseMass(AnalyzerModule):
+    """
+    Transverse mass of the leading (highest-pT) object of a collection and MET:
+    mT = sqrt(2 pT MET (1 - cos(dphi))).
+
+    Events with an empty collection get ``fill_value`` (NaN by default)
+    instead of None, so cuts such as ``ScalarFilter`` reject them.
+    """
+
+    input_col: Column
+    output_col: Column = field(factory=lambda: Column("MT"))
+    met_pt_col: Column = field(factory=lambda: Column("PFMET.pt"))
+    met_phi_col: Column = field(factory=lambda: Column("PFMET.phi"))
+    fill_value: float = float("nan")
+
+    def run(self, columns, params):
+        objs = columns[self.input_col]
+        leading = ak.firsts(objs[ak.argsort(objs.pt, axis=1, ascending=False)])
+        met = columns[self.met_pt_col]
+        dphi = delta_phi(leading.phi, columns[self.met_phi_col])
+        mt = np.sqrt(2.0 * leading.pt * met * (1.0 - np.cos(dphi)))
+        columns[self.output_col] = ak.fill_none(mt, self.fill_value)
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.input_col, self.met_pt_col, self.met_phi_col]
+
+    def outputs(self, metadata):
+        return [self.output_col]
+
+
+@define
 class BJetSelector(AnalyzerModule):
     input_col: Column
     output_col: Column

@@ -302,7 +302,7 @@ class SimpleHistogram(AnalyzerModule):
         return []
 
     def inputs(self, metadata):
-        return self.input_cols
+        return self.input_cols + (self.mask_cols or [])
 
     def run(self, columns, params):
         data = [columns[x] for x in self.input_cols]

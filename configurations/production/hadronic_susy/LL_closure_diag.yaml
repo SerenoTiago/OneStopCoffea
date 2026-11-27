@@ -1,0 +1,568 @@
+# Lost-lepton MC closure diagnostic production (2024, W+jets + ttbar + single top only).
+#
+# Both selections run on the SAME event collections in one pass:
+#   susy_full_validation  - corrected 0L SR, blocks copied verbatim from backgrounds_corrected.yaml
+#   susy_1l_cr            - 1l CR, blocks copied verbatim from 1LCR.yaml
+# (anchors renamed *_0l / *_1l; pipeline names kept so existing loaders work).
+# Additions only: EventParity (event % 2: 0 even, 1 odd) after the object
+# definitions, and the diagnostic_histograms block (SearchBin x EventParity and
+# SearchBin x {HT, HTMiss, NJet, NBJet} x EventParity, Weight storage) at the
+# end of both pipelines.  Normalization unchanged: mc_normalization sign_genweight.
+# No QCD, Z->nunu, diboson, signal or data.
+
+# ---- objects block copied from backgrounds_corrected.yaml
+objects_0l: &objects_0l
+  - module_name: PosNegGenWeight
+
+  - module_name: JetID
+    input_col: Jet
+    output_col: Jet.jetId
+
+  - module_name: ElectronMaker
+    input_col: Electron
+    output_col: vetoElectron
+    working_point: veto
+    min_pt: 10
+    max_abs_eta: 2.5
+    max_mini_iso: 0.1
+
+  - module_name: MuonMaker
+    input_col: Muon
+    output_col: vetoMuon
+    id_working_point: mediumId
+    min_pt: 10
+    max_abs_eta: 2.4
+    max_mini_iso: 0.2
+
+  - module_name: PhotonMaker
+    input_col: Photon
+    output_col: goodPhoton
+    working_point: tight
+    min_pt: 100
+    max_abs_eta: 2.5
+    require_electron_veto: true
+
+  - module_name: IsoTrackMaker
+    input_col: IsoTrack
+    output_col: goodIsoTrack
+    htmiss_col: PFMET.pt
+    htmiss_phi_col: PFMET.phi
+    max_abs_eta: 2.4
+    max_mt: 100
+    min_lepton_track_pt: 5
+    min_hadron_track_pt: 10
+    max_lepton_track_iso: 0.2
+    max_hadron_track_iso: 0.1
+    min_from_pv: 2
+    max_abs_dxy: 0.2
+    max_abs_dz: 0.1
+    require_high_purity: true
+    require_pf_candidate: false
+
+  # Jet ID with the RA2b exemption (2026-11-11, AN-faithful): a jet passes if
+  # it has tight ID (TightLepVeto not required) or lies within dR < 0.4 of an
+  # isolated lepton (veto e/mu), photon (goodPhoton) or isolated track
+  # (goodIsoTrack).  goodJet / htmissJet and bad_jet_veto use it.  In the 1L CR
+  # goodIsoTrack is built for this exemption only; there is no track veto.
+  - module_name: JetIDExemption
+    input_col: Jet
+    output_col: Jet.passIDOrExempt
+    exempt_cols: [vetoElectron, vetoMuon, goodPhoton, goodIsoTrack]
+    max_dr: 0.4
+
+  - module_name: CleanedJetFilter
+    input_col: Jet
+    output_col: goodJet
+    min_pt: 30
+    max_abs_eta: 2.4
+
+  - module_name: CleanedJetFilter
+    input_col: Jet
+    output_col: htmissJet
+    min_pt: 30
+    max_abs_eta: 5.0
+
+  - module_name: BJetSelector
+    input_col: goodJet
+    output_col: mediumBJet
+    working_point: M
+
+  - module_name: HT
+    input_col: goodJet
+    output_col: HT
+
+  - module_name: Count
+    input_col: goodJet
+    output_col: NJet
+
+  - module_name: Count
+    input_col: mediumBJet
+    output_col: NBJet
+
+  - module_name: HTMiss
+    input_col: htmissJet
+    output_col: HTMiss
+    output_phi_col: HTMissPhi
+
+  - module_name: HTMissDeltaPhi
+    jet_col: goodJet
+    htmiss_phi_col: HTMissPhi
+    output_prefix: DeltaPhiHTMissJet
+    max_jets: 4
+
+  - module_name: SearchBin
+    njet_col: NJet
+    nbjet_col: NBJet
+    ht_col: HT
+    htmiss_col: HTMiss
+    output_col: SearchBin
+
+# ---- histograms block copied from backgrounds_corrected.yaml
+histograms_0l: &histograms_0l
+  - module_name: SimpleHistogram
+    hist_name: JetHT
+    input_cols: [HT]
+    axes:
+      - {name: HT, start: 0, stop: 3000, bins: 60, unit: GeV}
+
+  - module_name: SimpleHistogram
+    hist_name: JetN
+    input_cols: [NJet]
+    axes:
+      - {name: "$N_{jets}$", start: -0.5, stop: 13.5, bins: 14}
+
+  - module_name: SimpleHistogram
+    hist_name: BJetN
+    input_cols: [NBJet]
+    axes:
+      - {name: "$N_b$", start: -0.5, stop: 6.5, bins: 7}
+
+  - module_name: SimpleHistogram
+    hist_name: HTMiss
+    input_cols: [HTMiss]
+    axes:
+      - {name: "$H_T^{miss}$", start: 0, stop: 3000, bins: 60, unit: GeV}
+
+  - module_name: SimpleHistogram
+    hist_name: SearchBinYield
+    input_cols: [SearchBin]
+    axes:
+      - {name: "Search bin", start: 0.5, stop: 174.5, bins: 174}
+
+# ---- selection block copied from backgrounds_corrected.yaml
+selection_0l: &selection_0l
+  # Run-3 event-quality requirements (2026-10-19).  All era noise_filters
+  # flags (8 for 2024) must pass; the jet veto map rejects the event if any
+  # jet with pT > 15, TightLepVeto ID (recomputed by JetID) and
+  # chEmEF + neEmEF < 0.9 lies in a vetoed region, at any |eta|.
+  - module_name: NoiseFilter
+    selection_name: met_noise_filters
+
+  - module_name: VetoMap
+    input_col: Jet
+    selection_name: jet_veto_map
+    max_abs_eta: null
+
+  # RA2b event cleaning: reject events with a jet (pT > 30, |eta| < 5) that
+  # fails jet ID and is not matched to a veto lepton or good photon.
+  - module_name: BadJetVeto
+    input_col: Jet
+    min_pt: 30
+    max_abs_eta: 5.0
+    selection_name: bad_jet_veto
+
+  - module_name: NObjFilter
+    input_col: vetoElectron
+    selection_name: zero_electron
+    min_count: 0
+    max_count: 0
+
+  - module_name: NObjFilter
+    input_col: vetoMuon
+    selection_name: zero_muon
+    min_count: 0
+    max_count: 0
+
+  - module_name: NObjFilter
+    input_col: goodPhoton
+    selection_name: zero_photon
+    min_count: 0
+    max_count: 0
+
+  - module_name: NObjFilter
+    input_col: goodJet
+    selection_name: njets
+    min_count: 2
+
+  - module_name: ScalarFilter
+    input_col: HT
+    selection_name: ht_gt_300
+    min_value: 300
+
+  - module_name: ScalarFilter
+    input_col: HTMiss
+    selection_name: htmiss_gt_300
+    min_value: 300
+
+  - module_name: HTMissLessThanHT
+    ht_col: HT
+    htmiss_col: HTMiss
+    selection_name: htmiss_lt_ht
+
+  - module_name: HTMissDeltaPhiSelection
+    njet_col: NJet
+    dphi_prefix: DeltaPhiHTMissJet
+    selection_name: htmiss_dphi
+
+  - module_name: NObjFilter
+    input_col: goodIsoTrack
+    selection_name: zero_iso_track
+    min_count: 0
+    max_count: 0
+
+  - module_name: ScalarFilter
+    input_col: SearchBin
+    selection_name: search_bin_valid
+    min_value: 0
+
+# ---- objects block copied from 1LCR.yaml
+objects_1l: &objects_1l
+  - module_name: PosNegGenWeight
+
+  - module_name: JetID
+    input_col: Jet
+    output_col: Jet.jetId
+
+  - module_name: ElectronMaker
+    input_col: Electron
+    output_col: vetoElectron
+    working_point: veto
+    min_pt: 10
+    max_abs_eta: 2.5
+    max_mini_iso: 0.1
+
+  - module_name: MuonMaker
+    input_col: Muon
+    output_col: vetoMuon
+    id_working_point: mediumId
+    min_pt: 10
+    max_abs_eta: 2.4
+    max_mini_iso: 0.2
+
+  - module_name: Concatenate
+    input_cols: [vetoElectron, vetoMuon]
+    output_col: selectedLepton
+
+  # First element of selectedLepton; it is the only one in selected events.
+  - module_name: PromoteIndex
+    input_col: selectedLepton
+    output_col: lepton
+
+  - module_name: TransverseMass
+    input_col: selectedLepton
+    met_pt_col: PFMET.pt
+    met_phi_col: PFMET.phi
+    output_col: MT
+
+  - module_name: PhotonMaker
+    input_col: Photon
+    output_col: goodPhoton
+    working_point: tight
+    min_pt: 100
+    max_abs_eta: 2.5
+    require_electron_veto: true
+
+  - module_name: IsoTrackMaker
+    input_col: IsoTrack
+    output_col: goodIsoTrack
+    htmiss_col: PFMET.pt
+    htmiss_phi_col: PFMET.phi
+    max_abs_eta: 2.4
+    max_mt: 100
+    min_lepton_track_pt: 5
+    min_hadron_track_pt: 10
+    max_lepton_track_iso: 0.2
+    max_hadron_track_iso: 0.1
+    min_from_pv: 2
+    max_abs_dxy: 0.2
+    max_abs_dz: 0.1
+    require_high_purity: true
+    require_pf_candidate: false
+
+  # Jet ID with the RA2b exemption (2026-11-11, AN-faithful): a jet passes if
+  # it has tight ID (TightLepVeto not required) or lies within dR < 0.4 of an
+  # isolated lepton (veto e/mu), photon (goodPhoton) or isolated track
+  # (goodIsoTrack).  goodJet / htmissJet and bad_jet_veto use it.  In the 1L CR
+  # goodIsoTrack is built for this exemption only; there is no track veto.
+  - module_name: JetIDExemption
+    input_col: Jet
+    output_col: Jet.passIDOrExempt
+    exempt_cols: [vetoElectron, vetoMuon, goodPhoton, goodIsoTrack]
+    max_dr: 0.4
+
+  - module_name: CleanedJetFilter
+    input_col: Jet
+    output_col: goodJet
+    min_pt: 30
+    max_abs_eta: 2.4
+
+  - module_name: CleanedJetFilter
+    input_col: Jet
+    output_col: htmissJet
+    min_pt: 30
+    max_abs_eta: 5.0
+
+  - module_name: BJetSelector
+    input_col: goodJet
+    output_col: mediumBJet
+    working_point: M
+
+  - module_name: HT
+    input_col: goodJet
+    output_col: HT
+
+  - module_name: Count
+    input_col: goodJet
+    output_col: NJet
+
+  - module_name: Count
+    input_col: mediumBJet
+    output_col: NBJet
+
+  - module_name: HTMiss
+    input_col: htmissJet
+    output_col: HTMiss
+    output_phi_col: HTMissPhi
+
+  - module_name: HTMissDeltaPhi
+    jet_col: goodJet
+    htmiss_phi_col: HTMissPhi
+    output_prefix: DeltaPhiHTMissJet
+    max_jets: 4
+
+  - module_name: SearchBin
+    njet_col: NJet
+    nbjet_col: NBJet
+    ht_col: HT
+    htmiss_col: HTMiss
+    output_col: SearchBin
+
+# ---- histograms block copied from 1LCR.yaml
+histograms_1l: &histograms_1l
+  - module_name: SimpleHistogram
+    hist_name: MT
+    input_cols: [MT]
+    axes:
+      - {name: "$m_T$", start: 0, stop: 200, bins: 40, unit: GeV}
+
+  - module_name: SimpleHistogram
+    hist_name: LeptonPt
+    input_cols: [lepton.pt]
+    axes:
+      - {name: "Lepton $p_T$", start: 0, stop: 1000, bins: 50, unit: GeV}
+
+  - module_name: SimpleHistogram
+    hist_name: PFMET
+    input_cols: [PFMET.pt]
+    axes:
+      - {name: "$p_T^{miss}$", start: 0, stop: 3000, bins: 60, unit: GeV}
+
+  - module_name: SimpleHistogram
+    hist_name: JetHT
+    input_cols: [HT]
+    axes:
+      - {name: HT, start: 0, stop: 3000, bins: 60, unit: GeV}
+
+  - module_name: SimpleHistogram
+    hist_name: JetN
+    input_cols: [NJet]
+    axes:
+      - {name: "$N_{jets}$", start: -0.5, stop: 13.5, bins: 14}
+
+  - module_name: SimpleHistogram
+    hist_name: BJetN
+    input_cols: [NBJet]
+    axes:
+      - {name: "$N_b$", start: -0.5, stop: 6.5, bins: 7}
+
+  - module_name: SimpleHistogram
+    hist_name: HTMiss
+    input_cols: [HTMiss]
+    axes:
+      - {name: "$H_T^{miss}$", start: 0, stop: 3000, bins: 60, unit: GeV}
+
+  - module_name: SimpleHistogram
+    hist_name: SearchBinYield
+    input_cols: [SearchBin]
+    axes:
+      - {name: "Search bin", start: 0.5, stop: 174.5, bins: 174}
+
+# ---- selection block copied from 1LCR.yaml
+selection_1l: &selection_1l
+  # Run-3 event-quality requirements, as in backgrounds.yaml.
+  - module_name: NoiseFilter
+    selection_name: met_noise_filters
+
+  - module_name: VetoMap
+    input_col: Jet
+    selection_name: jet_veto_map
+    max_abs_eta: null
+
+  # RA2b event cleaning: reject events with a jet (pT > 30, |eta| < 5) that
+  # fails jet ID and is not matched to a veto lepton or good photon.
+  - module_name: BadJetVeto
+    input_col: Jet
+    min_pt: 30
+    max_abs_eta: 5.0
+    selection_name: bad_jet_veto
+
+  - module_name: NObjFilter
+    input_col: selectedLepton
+    selection_name: one_lepton
+    min_count: 1
+    max_count: 1
+
+  - module_name: NObjFilter
+    input_col: goodPhoton
+    selection_name: zero_photon
+    min_count: 0
+    max_count: 0
+
+  - module_name: NObjFilter
+    input_col: goodJet
+    selection_name: njets
+    min_count: 2
+
+  - module_name: ScalarFilter
+    input_col: HT
+    selection_name: ht_gt_300
+    min_value: 300
+
+  - module_name: ScalarFilter
+    input_col: HTMiss
+    selection_name: htmiss_gt_300
+    min_value: 300
+
+  - module_name: HTMissLessThanHT
+    ht_col: HT
+    htmiss_col: HTMiss
+    selection_name: htmiss_lt_ht
+
+  - module_name: HTMissDeltaPhiSelection
+    njet_col: NJet
+    dphi_prefix: DeltaPhiHTMissJet
+    selection_name: htmiss_dphi
+
+  # MT is NaN without a lepton, which fails this cut.
+  - module_name: ScalarFilter
+    input_col: MT
+    selection_name: mt_lt_100
+    max_value: 100
+
+  - module_name: ScalarFilter
+    input_col: SearchBin
+    selection_name: search_bin_valid
+    min_value: 0
+
+# ---- diagnostic additions (identical in both pipelines; same column names in both selections)
+diagnostic_histograms: &diagnostic_histograms
+  - module_name: SimpleHistogram
+    hist_name: SearchBinParity
+    input_cols: [SearchBin, EventParity]
+    axes:
+      - {name: "Search bin", start: 0.5, stop: 174.5, bins: 174}
+      - {name: "Event parity", start: -0.5, stop: 1.5, bins: 2}
+
+  - module_name: SimpleHistogram
+    hist_name: SearchBinHTParity
+    input_cols: [SearchBin, HT, EventParity]
+    axes:
+      - {name: "Search bin", start: 0.5, stop: 174.5, bins: 174}
+      - {name: HT, start: 0, stop: 3000, bins: 60, unit: GeV}
+      - {name: "Event parity", start: -0.5, stop: 1.5, bins: 2}
+
+  - module_name: SimpleHistogram
+    hist_name: SearchBinHTMissParity
+    input_cols: [SearchBin, HTMiss, EventParity]
+    axes:
+      - {name: "Search bin", start: 0.5, stop: 174.5, bins: 174}
+      - {name: "$H_T^{miss}$", start: 0, stop: 3000, bins: 60, unit: GeV}
+      - {name: "Event parity", start: -0.5, stop: 1.5, bins: 2}
+
+  - module_name: SimpleHistogram
+    hist_name: SearchBinNJetParity
+    input_cols: [SearchBin, NJet, EventParity]
+    axes:
+      - {name: "Search bin", start: 0.5, stop: 174.5, bins: 174}
+      - {name: "$N_{jets}$", start: -0.5, stop: 13.5, bins: 14}
+      - {name: "Event parity", start: -0.5, stop: 1.5, bins: 2}
+
+  - module_name: SimpleHistogram
+    hist_name: SearchBinNBJetParity
+    input_cols: [SearchBin, NBJet, EventParity]
+    axes:
+      - {name: "Search bin", start: 0.5, stop: 174.5, bins: 174}
+      - {name: "$N_b$", start: -0.5, stop: 6.5, bins: 7}
+      - {name: "Event parity", start: -0.5, stop: 1.5, bins: 2}
+
+analyzer:
+  default_run_builder:
+    strategy_name: NoSystematics
+
+  susy_full_validation:
+    - *objects_0l
+    - module_name: EventParity
+    - module_name: SimpleHLT
+      triggers: [METMHT]
+      selection_name: met_mht_trigger
+    - *selection_0l
+    - module_name: SelectOnColumns
+      sel_name: selection
+    - *histograms_0l
+    - *diagnostic_histograms
+
+  susy_1l_cr:
+    - *objects_1l
+    - module_name: EventParity
+    - module_name: SimpleHLT
+      triggers: [METMHT]
+      selection_name: met_mht_trigger
+    - *selection_1l
+    - module_name: SelectOnColumns
+      sel_name: selection
+    - *histograms_1l
+    - *diagnostic_histograms
+
+location_priorities: ["T2_US_Wisconsin", "T1_US_FNAL_Disk", "T2_BE_IIHE"]
+
+event_collections:
+  - dataset: tt_hadronic*2024*
+    pipelines: [susy_full_validation, susy_1l_cr]
+    mc_normalization: sign_genweight
+  - dataset: tt_semilep*2024
+    pipelines: [susy_full_validation, susy_1l_cr]
+    mc_normalization: sign_genweight
+  - dataset: tt_dilep*2024*
+    pipelines: [susy_full_validation, susy_1l_cr]
+    mc_normalization: sign_genweight
+  - dataset: wjets*2024*
+    pipelines: [susy_full_validation, susy_1l_cr]
+    mc_normalization: sign_genweight
+  - dataset: single_top*2024*
+    pipelines: [susy_full_validation, susy_1l_cr]
+    mc_normalization: sign_genweight
+
+# Pinned-size cluster as for the production runs (see
+# docs/investigations/dask_exec_silent_data_loss_2026-10-15.md), with its own
+# dashboard port and Condor log directory.  6GB per worker: two pipelines per chunk.
+extra_executors:
+  lpc-dask-condor-6G-100000-fixed250-llclosure:
+    executor_name: LPCCondorDask
+    container: /cvmfs/unpacked.cern.ch/registry.hub.docker.com/coffeateam/coffea-dask-almalinux9:2025.10.2-py3.12
+    chunk_size: 100000
+    min_workers: 250
+    max_workers: 250
+    worker_memory: 6GB
+    worker_timeout: 7200
+    dashboard_address: localhost:8795
+    log_path: logs/condor/LL_closure_diag
