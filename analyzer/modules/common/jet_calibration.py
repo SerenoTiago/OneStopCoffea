@@ -36,6 +36,14 @@ residual intervals) raise.
 FastSim (``fastsim: true``) is left exactly unchanged: its ``Jet_pt`` is
 NN-refined while ``rawFactor`` refers to the unrefined pT, so the raw
 recovery above does not apply.  The FastSim calibration is deferred.
+
+Type-1 MET (2026-11-27, ``type1_met.Type1PuppiMET``): the stored NanoAOD
+Type-1 PUPPI MET was computed with the production JEC, so whenever this
+module recalibrates the jets it also marks ``PuppiMET`` as superseded: the
+stored ``pt``/``phi`` are moved to ``pt_nano``/``phi_nano`` and removed.
+``Type1PuppiMET`` (next in every pipeline) recomputes them from raw PUPPI MET
+with the same JEC; without it, any use of ``PuppiMET.pt`` fails explicitly
+instead of silently pairing new jets with the old MET.
 """
 
 from __future__ import annotations
@@ -134,13 +142,18 @@ def _evaluate(corr, values):
     return np.asarray(corr.evaluate(*(values[i.name] for i in corr.inputs)), dtype=np.float64)
 
 
-def jec_factors(cset, keys, eta, phi, pt_raw, area, rho, run=None):
-    """(full compound factor, L1FastJet factor, valid mask) for flat arrays."""
+def jec_factors(cset, keys, eta, phi, pt_raw, area, rho, run=None, max_abs_eta=PAYLOAD_MAX_ABS_ETA):
+    """(full compound factor, L1FastJet factor, valid mask) for flat arrays.
+
+    ``max_abs_eta`` limits the valid domain (default: the payload calibration
+    range, so jets beyond it are flagged rather than given the payload's
+    out-of-range value 1.0); ``np.inf`` uses the payload's own behaviour there.
+    """
     phi_c, phi_ok = payload_phi(phi)
     valid = (
         phi_ok
         & np.isfinite(eta)
-        & (np.abs(eta) < PAYLOAD_MAX_ABS_ETA)
+        & (np.abs(eta) < max_abs_eta)
         & np.isfinite(pt_raw)
         & (pt_raw > 0)
         & np.isfinite(area)
@@ -184,13 +197,27 @@ def match_gen_jets(jets, gen_jets, resolution, dr_max=0.2, dpt_factor=3.0):
     return ak.where(has, ak.fill_none(best, -1), -1)
 
 
+def smear_event_id(event):
+    """JERSmear ``EventID`` input from the (uint64) event number.
+
+    The payload input is a correctionlib ``int``, i.e. a signed 32-bit integer:
+    correctionlib (2.7, vectorised) silently reduces an int64 input modulo 2**32
+    to int32, as the JERC tutorial's ``static_cast<int>`` does.  The reduction is
+    made explicit here (same values, independent of that implicit cast): event
+    numbers >= 2**31 map to negative IDs and numbers that differ by a multiple
+    of 2**32 share a seed.  Deterministic, hence reproducible; 2024 FullSim MC
+    event numbers are < 2**31 in the files inspected (max 4.9e8).
+    """
+    return np.asarray(event, dtype=np.uint64).astype(np.uint32).view(np.int32)
+
+
 def jer_factors(smear, pt_jec, eta, gen_pt, rho, event, resolution, sf):
-    """Raw JERSmear output (flat arrays)."""
+    """Raw JERSmear output (flat arrays); ``event`` is the event number."""
     if len(pt_jec) == 0:
         return np.ones(0)
     values = dict(
         JetPt=pt_jec, JetEta=eta, GenPt=gen_pt, Rho=rho,
-        EventID=np.asarray(event, dtype=np.int64), JER=resolution, JERSF=sf,
+        EventID=smear_event_id(event), JER=resolution, JERSF=sf,
     )
     return _evaluate(smear, values)
 
@@ -213,16 +240,18 @@ class NominalJetCalibration(AnalyzerModule):
     """Nominal JEC (data and FullSim) and JER smearing (FullSim) for AK4 PUPPI
     jets; see the module docstring.
 
-    ``enabled`` (default False) is the switch: when False the jets are passed
-    through unchanged, so the production behaviour does not change until
-    Type-1 MET propagation (which must use the same JEC) is implemented.
-    ``fastsim`` must be True for FastSim samples (jets left unchanged); it is
-    cross-checked against the NN-refinement branch ``pt_unrefined``.
+    ``enabled`` (default False) is the switch: when False the jets (and MET)
+    are passed through unchanged.  When enabled it must be followed by an
+    enabled ``Type1PuppiMET`` (see the module docstring: ``met_col`` is marked
+    superseded).  ``fastsim`` must be True for FastSim samples (jets and MET
+    left unchanged); it is cross-checked against the NN-refinement branch
+    ``pt_unrefined``.
     """
 
     input_col: Column = field(factory=lambda: Column("Jet"))
     output_col: Column = field(factory=lambda: Column("Jet"))
     genjet_col: Column = field(factory=lambda: Column("GenJet"))
+    met_col: Column = field(factory=lambda: Column("PuppiMET"))
     enabled: bool = False
     fastsim: bool = False
     jet_type: str = "AK4"
@@ -263,6 +292,7 @@ class NominalJetCalibration(AnalyzerModule):
             None if is_data else columns[self.genjet_col],
             is_data,
         )
+        columns[self.met_col] = supersede_stored_met(columns[self.met_col])
         return columns, []
 
     def calibrate(self, metadata, jets, rho_evt, event_evt, run_evt, gen_jets, is_data):
@@ -314,12 +344,10 @@ class NominalJetCalibration(AnalyzerModule):
             flat_idx = np.where(has, offsets + gen_idx, 0)
             gen_pt = np.where(has, gpt_all[flat_idx], -1.0) if len(gpt_all) else np.full(n, -1.0)
             event = per_jet(event_evt, np.uint64)
-            if n and event.max(initial=0) >= 2**63:
-                raise RuntimeError("event number does not fit int64 (JERSmear EventID)")
             raw = jer_factors(
                 load_corrections(p["files"]["smear"], p.get("smear_md5"))["JERSmear"],
                 np.where(valid, pt_jec, 1.0), np.where(valid, eta, 0.0), gen_pt, rho,
-                event.astype(np.int64), np.where(valid, res, 0.0), np.where(valid, sf, 1.0),
+                event, np.where(valid, res, 0.0), np.where(valid, sf, 1.0),
             )
             jer, n_reset, n_bad = sanitize_jer(raw)
             jer = np.where(valid, jer, np.nan)
@@ -360,7 +388,7 @@ class NominalJetCalibration(AnalyzerModule):
     def inputs(self, metadata):
         if not self._active(metadata):
             return [self.input_col]
-        cols = [self.input_col, Column(metadata["era"]["jet_corrections"]["rho_col"]), Column("event")]
+        cols = [self.input_col, Column(metadata["era"]["jet_corrections"]["rho_col"]), Column("event"), self.met_col]
         if _is_data(metadata):
             cols.append(Column("run"))
         else:
@@ -368,4 +396,25 @@ class NominalJetCalibration(AnalyzerModule):
         return cols
 
     def outputs(self, metadata):
-        return [self.output_col]
+        if not self._active(metadata):
+            return [self.output_col]
+        return [self.output_col, self.met_col]
+
+
+# Stored-MET fields moved aside when the jets are recalibrated.
+STORED_MET_FIELDS = {"pt": "pt_nano", "phi": "phi_nano"}
+
+
+def supersede_stored_met(met):
+    """Move the stored Type-1 MET ``pt``/``phi`` to ``pt_nano``/``phi_nano``
+    and drop ``pt``/``phi`` (see the module docstring)."""
+    if not all(f in met.fields for f in STORED_MET_FIELDS):
+        raise RuntimeError(
+            f"stored MET has no {sorted(STORED_MET_FIELDS)} (fields {met.fields}); "
+            "was it already superseded?"
+        )
+    # A plain record: coffea's MissingET behaviour requires pt/phi, so the name
+    # is restored by Type1PuppiMET once the recomputed pt/phi are set.
+    fields = {f: met[f] for f in met.fields if f not in STORED_MET_FIELDS}
+    fields.update({new: met[old] for old, new in STORED_MET_FIELDS.items()})
+    return ak.zip(fields, depth_limit=1)

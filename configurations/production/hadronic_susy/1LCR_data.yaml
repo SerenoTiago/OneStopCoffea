@@ -12,12 +12,23 @@
 # No isolated-track veto, as in the MC 1L CR.
 
 objects: &objects
-  # Nominal JEC (Summer24Prompt24_V5) and FullSim JER (JRV2) for AK4 PUPPI
-  # jets (NominalJetCalibration, 2026-11-27).  Disabled until Type-1 MET is
-  # propagated with the same JEC: enabling it alone would pair calibrated
-  # jets with the stale NanoAOD Type-1 MET.
+  # Nominal AK4 PUPPI jet calibration and Type-1 PUPPI MET (2026-11-27):
+  # Summer24Prompt24_V5 JEC (data and FullSim) and FullSim JRV2 JER smearing
+  # of the jets (NominalJetCalibration); Type-1 PUPPI MET recomputed from raw
+  # PUPPI MET with the same JEC on the muon-subtracted Jet + CorrT1METJet
+  # collections (Type1PuppiMET), CMSSW production convention: the full jet's
+  # factor scales the muon-subtracted raw momentum (jec_evaluation: full_jet;
+  # the JERC worked example's muon_subtracted mode is the alternative).
+  # MET receives JEC propagation only (no JER).
+  # PuppiMET.pt/phi_nano keep the stored NanoAOD values; PFMET and CaloMET
+  # are unchanged.  The two switches must agree (a mismatch raises); set both
+  # to false to reproduce the stored NanoAOD calibration.
   - module_name: NominalJetCalibration
-    enabled: false
+    enabled: true
+
+  - module_name: Type1PuppiMET
+    enabled: true
+    jec_evaluation: full_jet
 
   - module_name: JetID
     input_col: Jet
@@ -210,6 +221,12 @@ selection: &selection
   # Run-3 event-quality requirements, as in backgrounds.yaml.
   - module_name: NoiseFilter
     selection_name: met_noise_filters
+
+  # Defensive data-integrity requirement (2026-11-27): reject events whose
+  # analysis PUPPI MET is non-finite (malformed Type-1 inputs or raw MET).
+  - module_name: FiniteMETFilter
+    met_col: PuppiMET
+    selection_name: finite_puppi_met
 
   - module_name: VetoMap
     input_col: Jet

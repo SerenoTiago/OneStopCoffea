@@ -288,7 +288,7 @@ def test_threshold_migration_and_ordering_use_calibrated_pt():
     assert ak.to_list(out.jetId)[0] == [6, 6]
 
 
-def test_production_default_is_disabled_everywhere():
+def test_production_calibration_is_enabled_everywhere():
     found = 0
     for path in sorted((REPO / "configurations/production/hadronic_susy").glob("*.yaml")):
         for name, pipe in loadTemplateYaml(path).get("analyzer", {}).items():
@@ -296,7 +296,7 @@ def test_production_default_is_disabled_everywhere():
                 continue
             items = [x for x in flatten(pipe) if isinstance(x, dict)]
             (cal,) = [x for x in items if x.get("module_name") == "NominalJetCalibration"]
-            assert cal["enabled"] is False, path.name
+            assert cal["enabled"] is True, path.name  # with Type-1 MET (2026-11-27)
             assert cal.get("fastsim", False) is (path.name == "split_signals.yaml")
             mods = [x.get("module_name") for x in items]
             assert mods.index("NominalJetCalibration") < mods.index("JetID")
@@ -306,4 +306,4 @@ def test_production_default_is_disabled_everywhere():
     for name, pipe in diag["ANALYSIS"]["analyzer"].items():
         if name != "default_run_builder":
             (cal,) = [x for x in flatten(pipe) if isinstance(x, dict) and x.get("module_name") == "NominalJetCalibration"]
-            assert cal["enabled"] is False
+            assert cal["enabled"] is True
