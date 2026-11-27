@@ -27,19 +27,43 @@ objects: &objects
     max_abs_eta: 2.5
     require_electron_veto: true
 
-  - module_name: JetFilter
+  - module_name: IsoTrackMaker
+    input_col: IsoTrack
+    output_col: goodIsoTrack
+    htmiss_col: PFMET.pt
+    htmiss_phi_col: PFMET.phi
+    max_abs_eta: 2.4
+    max_mt: 100
+    min_lepton_track_pt: 5
+    min_hadron_track_pt: 10
+    max_lepton_track_iso: 0.2
+    max_hadron_track_iso: 0.1
+    min_from_pv: 2
+    max_abs_dxy: 0.2
+    max_abs_dz: 0.1
+    require_high_purity: true
+    require_pf_candidate: false
+
+  # Jet ID with the RA2b exemption (2026-11-11, AN-faithful): a jet passes if
+  # it has tight ID (TightLepVeto not required) or lies within dR < 0.4 of an
+  # isolated lepton (veto e/mu), photon (goodPhoton) or isolated track
+  # (goodIsoTrack).  goodJet / htmissJet and bad_jet_veto use it.  In the 1L CR
+  # goodIsoTrack is built for this exemption only; there is no track veto.
+  - module_name: JetIDExemption
+    input_col: Jet
+    output_col: Jet.passIDOrExempt
+    exempt_cols: [vetoElectron, vetoMuon, goodPhoton, goodIsoTrack]
+    max_dr: 0.4
+
+  - module_name: CleanedJetFilter
     input_col: Jet
     output_col: goodJet
-    include_pu_id: false
-    include_jet_id: true
     min_pt: 30
     max_abs_eta: 2.4
 
-  - module_name: JetFilter
+  - module_name: CleanedJetFilter
     input_col: Jet
     output_col: htmissJet
-    include_pu_id: false
-    include_jet_id: true
     min_pt: 30
     max_abs_eta: 5.0
 
@@ -64,23 +88,6 @@ objects: &objects
     input_col: htmissJet
     output_col: HTMiss
     output_phi_col: HTMissPhi
-
-  - module_name: IsoTrackMaker
-    input_col: IsoTrack
-    output_col: goodIsoTrack
-    htmiss_col: PFMET.pt
-    htmiss_phi_col: PFMET.phi
-    max_abs_eta: 2.4
-    max_mt: 100
-    min_lepton_track_pt: 5
-    min_hadron_track_pt: 10
-    max_lepton_track_iso: 0.2
-    max_hadron_track_iso: 0.1
-    min_from_pv: 2
-    max_abs_dxy: 0.2
-    max_abs_dz: 0.1
-    require_high_purity: true
-    require_pf_candidate: false
 
   - module_name: HTMissDeltaPhi
     jet_col: goodJet
@@ -138,6 +145,14 @@ selection: &selection
     input_col: Jet
     selection_name: jet_veto_map
     max_abs_eta: null
+
+  # RA2b event cleaning: reject events with a jet (pT > 30, |eta| < 5) that
+  # fails jet ID and is not matched to a veto lepton or good photon.
+  - module_name: BadJetVeto
+    input_col: Jet
+    min_pt: 30
+    max_abs_eta: 5.0
+    selection_name: bad_jet_veto
 
   - module_name: NObjFilter
     input_col: vetoElectron

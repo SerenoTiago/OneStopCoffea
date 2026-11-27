@@ -374,6 +374,122 @@ class HTMissDeltaPhiSelection(AnalyzerModule):
         return [Column(("Selection", self.selection_name))]
 
 
+JET_ID_TIGHT_BIT = 0b010
+JET_ID_TIGHT_LEP_VETO_BIT = 0b100
+
+
+def jet_id_or_exempt(jets, exempt_collections, max_dr=0.4, require_lep_veto=False):
+    """Per-jet bool: passes jet ID, or lies within ``max_dr`` of any object in
+    ``exempt_collections`` (RA2b: jets matched to isolated leptons or photons
+    are not subject to jet ID, since it can reject lepton/photon-dominated jets).
+    """
+    bits = JET_ID_TIGHT_BIT
+    if require_lep_veto:
+        bits |= JET_ID_TIGHT_LEP_VETO_BIT
+    passed = (jets.jetId & bits) == bits
+    for others in exempt_collections:
+        nearest = jets.nearest(others, threshold=max_dr)
+        passed = passed | ~ak.is_none(nearest, axis=1)
+    return passed
+
+
+@define
+class JetIDExemption(AnalyzerModule):
+    """
+    Write a per-jet flag (``output_col``, e.g. ``Jet.passIDOrExempt``) that is
+    True if the jet passes the tight jet ID (optionally also TightLepVeto), or
+    lies within ``max_dr`` of an object in any of ``exempt_cols`` (isolated
+    leptons, photons).  Used by ``CleanedJetFilter`` and ``BadJetVeto``.
+    """
+
+    input_col: Column
+    output_col: Column
+    exempt_cols: list[Column] = field(factory=list)
+    max_dr: float = 0.4
+    require_lep_veto: bool = False
+
+    def run(self, columns, params):
+        jets = columns[self.input_col]
+        exempt = [columns[c] for c in self.exempt_cols]
+        columns[self.output_col] = jet_id_or_exempt(
+            jets, exempt, self.max_dr, self.require_lep_veto
+        )
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.input_col, *self.exempt_cols]
+
+    def outputs(self, metadata):
+        return [self.output_col]
+
+
+@define
+class CleanedJetFilter(AnalyzerModule):
+    """
+    Select jets with pT > ``min_pt``, |eta| < ``max_abs_eta`` and
+    ``pass_field`` True (the flag written by ``JetIDExemption``).
+    """
+
+    input_col: Column
+    output_col: Column
+    pass_field: str = "passIDOrExempt"
+    min_pt: float = 30.0
+    max_abs_eta: float = 2.4
+
+    def run(self, columns, params):
+        jets = columns[self.input_col]
+        mask = (
+            (jets.pt > self.min_pt)
+            & (abs(jets.eta) < self.max_abs_eta)
+            & jets[self.pass_field]
+        )
+        columns[self.output_col] = jets[mask]
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.input_col]
+
+    def outputs(self, metadata):
+        return [self.output_col]
+
+
+def bad_jet_veto_mask(jets, pass_field, min_pt=30.0, max_abs_eta=5.0):
+    """Per-event bool: True if no jet with pT > min_pt and |eta| < max_abs_eta
+    fails ``pass_field``."""
+    in_acceptance = (jets.pt > min_pt) & (abs(jets.eta) < max_abs_eta)
+    return ~ak.any(in_acceptance & ~jets[pass_field], axis=1)
+
+
+@define
+class BadJetVeto(AnalyzerModule):
+    """
+    RA2b event cleaning: reject the event if any jet with pT > ``min_pt`` and
+    |eta| < ``max_abs_eta`` fails jet ID and is not exempt (``pass_field``,
+    written by ``JetIDExemption``).
+    """
+
+    input_col: Column
+    pass_field: str = "passIDOrExempt"
+    min_pt: float = 30.0
+    max_abs_eta: float = 5.0
+    selection_name: str = "bad_jet_veto"
+
+    def run(self, columns, params):
+        jets = columns[self.input_col]
+        addSelection(
+            columns,
+            self.selection_name,
+            bad_jet_veto_mask(jets, self.pass_field, self.min_pt, self.max_abs_eta),
+        )
+        return columns, []
+
+    def inputs(self, metadata):
+        return [self.input_col]
+
+    def outputs(self, metadata):
+        return [Column(("Selection", self.selection_name))]
+
+
 @define
 class PassAllSelection(AnalyzerModule):
     selection_name: str

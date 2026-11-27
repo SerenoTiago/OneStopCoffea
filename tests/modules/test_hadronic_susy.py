@@ -136,3 +136,64 @@ def test_continuous_kinematic_edges_remain_half_open():
         ht=[800.0, 800.0, 800.0, 800.0, 1000.0, 1700.0],
         htmiss=[299.0, 300.0, 350.0, 600.0, 850.0, 850.0],
     ).tolist() == [-1, 2, 5, 7, 9, 10]
+
+
+def _jets(events):
+    from coffea.nanoevents.methods import candidate
+
+    fields = ("pt", "eta", "phi", "mass", "jetId")
+    return ak.zip(
+        {k: ak.Array([[j[i] for j in ev] for ev in events]) for i, k in enumerate(fields)},
+        with_name="PtEtaPhiMLorentzVector",
+        behavior=candidate.behavior,
+    )
+
+
+def _leptons(events):
+    from coffea.nanoevents.methods import candidate
+
+    fields = ("pt", "eta", "phi", "mass", "charge")
+    return ak.zip(
+        {k: ak.Array([[l[i] for l in ev] for ev in events], with_name=None) for i, k in enumerate(fields)},
+        with_name="PtEtaPhiMCandidate",
+        behavior=candidate.behavior,
+    )
+
+
+def test_jet_id_or_exempt_tight_and_lepveto_bits():
+    from analyzer.modules.common.hadronic_susy import jet_id_or_exempt
+
+    # jetId 6 = tight + lepveto, 2 = tight only, 0 = fails
+    jets = _jets([[(50.0, 0.0, 0.0, 5.0, 6), (50.0, 1.0, 1.0, 5.0, 2), (50.0, 2.0, 2.0, 5.0, 0)]])
+    assert ak.to_list(jet_id_or_exempt(jets, []))[0] == [True, True, False]
+    assert ak.to_list(jet_id_or_exempt(jets, [], require_lep_veto=True))[0] == [True, False, False]
+
+
+def test_jet_id_or_exempt_matches_within_dr():
+    from analyzer.modules.common.hadronic_susy import jet_id_or_exempt
+
+    jets = _jets(
+        [
+            [(50.0, 0.0, 0.0, 5.0, 0), (50.0, 1.0, 1.0, 5.0, 0)],
+            [(50.0, 0.0, 0.0, 5.0, 0)],
+        ]
+    )
+    # Event 0: lepton at dR = 0.3 of jet 0, far from jet 1.  Event 1: no lepton.
+    leps = _leptons([[(20.0, 0.3, 0.0, 0.0, 1)], []])
+    assert ak.to_list(jet_id_or_exempt(jets, [leps], max_dr=0.4)) == [[True, False], [False]]
+    assert ak.to_list(jet_id_or_exempt(jets, [leps], max_dr=0.2)) == [[False, False], [False]]
+
+
+def test_bad_jet_veto_mask_acceptance():
+    from analyzer.modules.common.hadronic_susy import bad_jet_veto_mask
+
+    jets = ak.Array(
+        [
+            {"pt": [50.0, 40.0], "eta": [0.0, 1.0], "ok": [True, True]},   # all good
+            {"pt": [50.0, 40.0], "eta": [0.0, 4.5], "ok": [True, False]},  # bad forward jet -> veto
+            {"pt": [50.0, 25.0], "eta": [0.0, 0.0], "ok": [True, False]},  # bad jet below pT -> keep
+            {"pt": [50.0, 40.0], "eta": [0.0, 5.2], "ok": [True, False]},  # bad jet outside |eta|<5 -> keep
+            {"pt": [], "eta": [], "ok": []},                               # no jets -> keep
+        ]
+    )
+    assert ak.to_list(bad_jet_veto_mask(jets, "ok")) == [True, False, True, True, True]
