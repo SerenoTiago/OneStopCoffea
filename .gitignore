@@ -87,3 +87,9 @@ oldpkl/
 /*forseth*/
 /*forjoe*/
 /docs/source/api/
+
+# Tables transcribed from the (CMS-internal) analysis note.
+/data/SUS-19-006/an18271_v7_prefit_projections.yaml
+
+# Outdated local implementation notes.
+/docs/reference/
