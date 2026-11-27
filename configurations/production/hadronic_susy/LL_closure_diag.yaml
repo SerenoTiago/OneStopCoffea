@@ -49,11 +49,18 @@ objects_0l: &objects_0l
     require_electron_veto: false
     require_pixel_seed_veto: true
 
+  # Isolated tracks, SUS-19-006 (AN-2018/271 l.396-424; paper Sec. 4),
+  # 2026-11-27: PF candidates only (no lost tracks; IsoTrack_isPFcand is also
+  # true for lost tracks, so isFromLostTrack is used), PF e/mu tracks pT > 5
+  # and pfRelIso03_chg < 0.2, other tracks pT > 10 and < 0.1, |eta| < 2.4,
+  # mT(track, Type-1 PUPPI MET) < 100.  PV association: fromPV >= 2 and
+  # |dz| < 0.1 (closest available stand-in for the AN's dz-based criterion).
+  # No dxy or high-purity requirement (not in the reference analysis).
   - module_name: IsoTrackMaker
     input_col: IsoTrack
     output_col: goodIsoTrack
-    htmiss_col: PFMET.pt
-    htmiss_phi_col: PFMET.phi
+    htmiss_col: PuppiMET.pt
+    htmiss_phi_col: PuppiMET.phi
     max_abs_eta: 2.4
     max_mt: 100
     min_lepton_track_pt: 5
@@ -61,10 +68,11 @@ objects_0l: &objects_0l
     max_lepton_track_iso: 0.2
     max_hadron_track_iso: 0.1
     min_from_pv: 2
-    max_abs_dxy: 0.2
+    max_abs_dxy: null
     max_abs_dz: 0.1
-    require_high_purity: true
+    require_high_purity: false
     require_pf_candidate: false
+    exclude_lost_tracks: true
 
   # Jet ID with the RA2b exemption (2026-11-11, AN-faithful): a jet passes if
   # it has tight ID (TightLepVeto not required) or lies within dR < 0.4 of an
@@ -286,10 +294,12 @@ objects_1l: &objects_1l
     input_col: selectedLepton
     output_col: lepton
 
+  # Lepton mT uses Type-1 PUPPI MET, the same estimator as the
+  # isolated-track mT (2026-11-27).
   - module_name: TransverseMass
     input_col: selectedLepton
-    met_pt_col: PFMET.pt
-    met_phi_col: PFMET.phi
+    met_pt_col: PuppiMET.pt
+    met_phi_col: PuppiMET.phi
     output_col: MT
 
   # Veto photons, SUS-19-006 definition (AN-2018/271 l.374-395), 2026-11-27:
@@ -307,11 +317,18 @@ objects_1l: &objects_1l
     require_electron_veto: false
     require_pixel_seed_veto: true
 
+  # Isolated tracks, SUS-19-006 (AN-2018/271 l.396-424; paper Sec. 4),
+  # 2026-11-27: PF candidates only (no lost tracks; IsoTrack_isPFcand is also
+  # true for lost tracks, so isFromLostTrack is used), PF e/mu tracks pT > 5
+  # and pfRelIso03_chg < 0.2, other tracks pT > 10 and < 0.1, |eta| < 2.4,
+  # mT(track, Type-1 PUPPI MET) < 100.  PV association: fromPV >= 2 and
+  # |dz| < 0.1 (closest available stand-in for the AN's dz-based criterion).
+  # No dxy or high-purity requirement (not in the reference analysis).
   - module_name: IsoTrackMaker
     input_col: IsoTrack
     output_col: goodIsoTrack
-    htmiss_col: PFMET.pt
-    htmiss_phi_col: PFMET.phi
+    htmiss_col: PuppiMET.pt
+    htmiss_phi_col: PuppiMET.phi
     max_abs_eta: 2.4
     max_mt: 100
     min_lepton_track_pt: 5
@@ -319,10 +336,11 @@ objects_1l: &objects_1l
     max_lepton_track_iso: 0.2
     max_hadron_track_iso: 0.1
     min_from_pv: 2
-    max_abs_dxy: 0.2
+    max_abs_dxy: null
     max_abs_dz: 0.1
-    require_high_purity: true
+    require_high_purity: false
     require_pf_candidate: false
+    exclude_lost_tracks: true
 
   # Jet ID with the RA2b exemption (2026-11-11, AN-faithful): a jet passes if
   # it has tight ID (TightLepVeto not required) or lies within dR < 0.4 of an

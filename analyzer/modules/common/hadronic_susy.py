@@ -64,6 +64,18 @@ def delta_phi(phi_1, phi_2):
     return np.abs(angle_to_minus_pi_pi(phi_1 - phi_2))
 
 
+def transverse_mass(pt, phi, met_pt, met_phi):
+    """mT = sqrt(2 pT MET (1 - cos(dphi))), dphi wrapped to [0, pi].
+
+    Shared by the isolated-track mT (``IsoTrackMaker``) and the 1L-CR lepton
+    mT (``TransverseMass``) so both use the same estimator and convention.
+    Evaluated as 2 sqrt(pT MET) |sin(dphi/2)|, algebraically identical to
+    sqrt(2 pT MET (1 - cos dphi)) but free of the float32 cancellation in
+    1 - cos(dphi) at small dphi.
+    """
+    return 2.0 * np.sqrt(pt * met_pt) * np.abs(np.sin(0.5 * delta_phi(phi, met_phi)))
+
+
 def leading_jet_delta_phi(htmiss_phi, jets, max_jets=4):
     jets = jets[ak.argsort(jets.pt, axis=1, ascending=False)]
     padded = ak.pad_none(jets.phi, max_jets, axis=1)
@@ -250,9 +262,9 @@ class TransverseMass(AnalyzerModule):
     def run(self, columns, params):
         objs = columns[self.input_col]
         leading = ak.firsts(objs[ak.argsort(objs.pt, axis=1, ascending=False)])
-        met = columns[self.met_pt_col]
-        dphi = delta_phi(leading.phi, columns[self.met_phi_col])
-        mt = np.sqrt(2.0 * leading.pt * met * (1.0 - np.cos(dphi)))
+        mt = transverse_mass(
+            leading.pt, leading.phi, columns[self.met_pt_col], columns[self.met_phi_col]
+        )
         columns[self.output_col] = ak.fill_none(mt, self.fill_value)
         return columns, []
 
