@@ -12,6 +12,13 @@
 # No isolated-track veto, as in the MC 1L CR.
 
 objects: &objects
+  # Nominal JEC (Summer24Prompt24_V5) and FullSim JER (JRV2) for AK4 PUPPI
+  # jets (NominalJetCalibration, 2026-11-27).  Disabled until Type-1 MET is
+  # propagated with the same JEC: enabling it alone would pair calibrated
+  # jets with the stale NanoAOD Type-1 MET.
+  - module_name: NominalJetCalibration
+    enabled: false
+
   - module_name: JetID
     input_col: Jet
     output_col: Jet.jetId

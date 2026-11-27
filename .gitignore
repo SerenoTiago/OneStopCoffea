@@ -94,6 +94,9 @@ oldpkl/
 # Outdated local implementation notes.
 /docs/reference/
 
+# Local copies of CMS POG reference material (PDFs, code, payloads).
+/data/references/
+
 # Investigations quoting the CMS-internal analysis note or unapproved yields
 # (the repo is public); keep these local.
 /docs/investigations/baseline_selection_vs_AN_2026-11-09.md
@@ -102,3 +105,4 @@ oldpkl/
 /docs/investigations/event_cleaning_met_filters_2026-11-27.md
 /docs/investigations/photon_veto_harmonization_2026-11-27.md
 /docs/investigations/lepton_isotrack_mt_harmonization_2026-11-27.md
+/docs/investigations/jec_jer_nominal_calibration_2026-11-27.md
