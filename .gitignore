@@ -93,3 +93,8 @@ oldpkl/
 
 # Outdated local implementation notes.
 /docs/reference/
+
+# Investigations quoting the CMS-internal analysis note or unapproved yields
+# (the repo is public); keep these local.
+/docs/investigations/baseline_selection_vs_AN_2026-11-09.md
+/docs/investigations/nominal_SR_audit_2026-11-26/
