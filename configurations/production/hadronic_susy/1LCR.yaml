@@ -46,13 +46,20 @@ objects: &objects
     met_phi_col: PFMET.phi
     output_col: MT
 
+  # Veto photons, SUS-19-006 definition (AN-2018/271 l.374-395), 2026-11-27:
+  # pT > 100, Winter22 Loose cut-based ID or better (cutBased >= 1), ECAL
+  # barrel/endcap supercluster acceptance excluding the EB-EE transition
+  # (isScEtaEB | isScEtaEE), no pixel seed.  The conversion-safe electron
+  # veto is replaced by the pixel-seed veto.
   - module_name: PhotonMaker
     input_col: Photon
     output_col: goodPhoton
-    working_point: tight
+    working_point: loose
     min_pt: 100
-    max_abs_eta: 2.5
-    require_electron_veto: true
+    max_abs_eta: null
+    require_ecal_fiducial: true
+    require_electron_veto: false
+    require_pixel_seed_veto: true
 
   - module_name: IsoTrackMaker
     input_col: IsoTrack
