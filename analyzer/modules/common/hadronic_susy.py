@@ -406,8 +406,9 @@ class HTMissDeltaPhiSelection(AnalyzerModule):
         return [Column(("Selection", self.selection_name))]
 
 
-JET_ID_TIGHT_BIT = 0b010
-JET_ID_TIGHT_LEP_VETO_BIT = 0b100
+# Single source for the internal Jet.jetId bitmap (written by JetID).
+from .jets import JETID_TIGHT_BIT as JET_ID_TIGHT_BIT  # noqa: E402
+from .jets import JETID_TIGHT_LEP_VETO_BIT as JET_ID_TIGHT_LEP_VETO_BIT  # noqa: E402
 
 
 def jet_id_or_exempt(jets, exempt_collections, max_dr=0.4, require_lep_veto=False):
@@ -485,11 +486,32 @@ class CleanedJetFilter(AnalyzerModule):
         return [self.output_col]
 
 
+def malformed_jet_mask(jets):
+    """Per-jet bool: non-finite pT, eta or phi.
+
+    Defensive data-integrity check, not a CMS or SUS-19-006 selection.  Such a
+    jet fails every numerical comparison (pT/eta acceptance, Jet ID, JVM
+    candidate selection), so without this check it would silently drop out
+    of every collection and veto (2026-11-27 chain-level check).
+    """
+    return ~np.isfinite(jets.pt) | ~np.isfinite(jets.eta) | ~np.isfinite(jets.phi)
+
+
 def bad_jet_veto_mask(jets, pass_field, min_pt=30.0, max_abs_eta=5.0):
     """Per-event bool: True if no jet with pT > min_pt and |eta| < max_abs_eta
-    fails ``pass_field``."""
+    fails ``pass_field``, and no jet is malformed (``malformed_jet_mask``).
+
+    The malformed-jet check is evaluated first and on every jet of ``jets``,
+    independently of the acceptance, Jet ID and exemption.
+    """
+    malformed = ak.any(malformed_jet_mask(jets), axis=1)
+    n = int(ak.sum(malformed))
+    if n:
+        logger.warning(
+            f"bad_jet_veto: {n} event(s) with a non-finite jet pT/eta/phi; rejected."
+        )
     in_acceptance = (jets.pt > min_pt) & (abs(jets.eta) < max_abs_eta)
-    return ~ak.any(in_acceptance & ~jets[pass_field], axis=1)
+    return ~malformed & ~ak.any(in_acceptance & ~jets[pass_field], axis=1)
 
 
 @define
@@ -498,6 +520,12 @@ class BadJetVeto(AnalyzerModule):
     RA2b event cleaning: reject the event if any jet with pT > ``min_pt`` and
     |eta| < ``max_abs_eta`` fails jet ID and is not exempt (``pass_field``,
     written by ``JetIDExemption``).
+
+    Also rejects the event if any jet of ``input_col`` (the full NanoAOD
+    ``Jet`` collection in the hadronic-SUSY configs) has non-finite pT, eta
+    or phi, regardless of acceptance, Jet ID or exemption.  This is a
+    defensive data-integrity requirement of ours, not an official CMS
+    selection.
     """
 
     input_col: Column

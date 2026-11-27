@@ -76,7 +76,6 @@ import gzip
 import json
 
 import awkward as ak
-import correctionlib
 import hist
 import numpy as np
 from attrs import define, field
@@ -85,6 +84,11 @@ from analyzer.core.analysis_modules import AnalyzerModule
 from analyzer.core.columns import Column, addSelection
 from analyzer.core.results import Histogram
 from analyzer.modules.common.hadronic_susy import HTMissDeltaPhiSelection, delta_phi
+from analyzer.modules.common.jets import (
+    jet_veto_map_candidates,
+    jet_veto_map_hits,
+    load_correction,
+)
 
 STAGES = ("pre", "jvmN1", "bjvN1", "nom", "jvmRemoved", "bjvRemoved")
 TRIG_STAGES = ("trigN1", "trigN1_noHTMiss")
@@ -143,7 +147,7 @@ def _veto_map(metadata):
     info = metadata["era"]["jet_veto_map"]
     key = (info["file"], info["name"])
     if key not in _MAP_CACHE:
-        corr = correctionlib.CorrectionSet.from_file(info["file"])[info["name"]]
+        corr = load_correction(info["file"], info["name"])
         opener = gzip.open if info["file"].endswith(".gz") else open
         with opener(info["file"], "rt") as handle:
             payload = json.load(handle)
@@ -205,12 +209,16 @@ class InvertedHTMissDeltaPhiSelection(HTMissDeltaPhiSelection):
 class JetVetoMapJetFlags(AnalyzerModule):
     """Per-jet flags reproducing the production ``VetoMap`` decision.
 
+    Uses the same functions as the production module
+    (``jet_veto_map_candidates`` / ``jet_veto_map_hits`` in
+    ``analyzer/modules/common/jets.py``) with ``max_abs_eta=None`` (production
+    ``max_abs_eta: null``), so the two cannot diverge.
     ``Jet.vetoMapCandidate``: pT > 15, TightLepVeto bit (0b100) of the
-    recomputed ``jetId``, chEmEF + neEmEF < 0.9, any |eta| (production
-    ``max_abs_eta: null``).  ``Jet.vetoMapHit``: candidate in a vetoed cell of
-    the era's ``jetvetomap``.  The event-level production decision is
-    ``jet_veto_map = not any(Jet.vetoMapHit)``; ``CRDetectorDiagnostic``
-    counts any disagreement.
+    recomputed ``jetId``, chEmEF + neEmEF < 0.9, any |eta|.
+    ``Jet.vetoMapHit``: candidate in a vetoed cell of the era's
+    ``jetvetomap`` (or with malformed eta/phi).  The event-level production
+    decision is ``jet_veto_map = not any(Jet.vetoMapHit)``;
+    ``CRDetectorDiagnostic`` counts any disagreement.
     """
 
     input_col: Column = field(factory=lambda: Column("Jet"))
@@ -219,14 +227,11 @@ class JetVetoMapJetFlags(AnalyzerModule):
     def run(self, columns, params):
         corr, _, _ = _veto_map(columns.metadata)
         jets = columns[self.input_col]
-        candidate = (
-            (jets.pt > 15)
-            & ((jets.jetId & 0b100) != 0)
-            & ((jets.chEmEF + jets.neEmEF) < 0.9)
-        )
-        values = corr.evaluate(self.veto_type, jets.eta, jets.phi)
+        candidate = jet_veto_map_candidates(jets, max_abs_eta=None)
         columns[self.input_col + "vetoMapCandidate"] = candidate
-        columns[self.input_col + "vetoMapHit"] = candidate & (values != 0)
+        columns[self.input_col + "vetoMapHit"] = jet_veto_map_hits(
+            corr, self.veto_type, jets, candidate
+        )
         return columns, []
 
     def preloadForMeta(self, metadata):

@@ -189,11 +189,35 @@ def test_bad_jet_veto_mask_acceptance():
 
     jets = ak.Array(
         [
-            {"pt": [50.0, 40.0], "eta": [0.0, 1.0], "ok": [True, True]},   # all good
-            {"pt": [50.0, 40.0], "eta": [0.0, 4.5], "ok": [True, False]},  # bad forward jet -> veto
-            {"pt": [50.0, 25.0], "eta": [0.0, 0.0], "ok": [True, False]},  # bad jet below pT -> keep
-            {"pt": [50.0, 40.0], "eta": [0.0, 5.2], "ok": [True, False]},  # bad jet outside |eta|<5 -> keep
-            {"pt": [], "eta": [], "ok": []},                               # no jets -> keep
+            {"pt": [50.0, 40.0], "eta": [0.0, 1.0], "phi": [0.0, 1.0], "ok": [True, True]},   # all good
+            {"pt": [50.0, 40.0], "eta": [0.0, 4.5], "phi": [0.0, 1.0], "ok": [True, False]},  # bad forward jet -> veto
+            {"pt": [50.0, 25.0], "eta": [0.0, 0.0], "phi": [0.0, 1.0], "ok": [True, False]},  # bad jet below pT -> keep
+            {"pt": [50.0, 40.0], "eta": [0.0, 5.2], "phi": [0.0, 1.0], "ok": [True, False]},  # bad jet outside |eta|<5 -> keep
+            {"pt": [], "eta": [], "phi": [], "ok": []},                               # no jets -> keep
         ]
     )
     assert ak.to_list(bad_jet_veto_mask(jets, "ok")) == [True, False, True, True, True]
+
+
+def test_bad_jet_veto_rejects_malformed_jets():
+    """Defensive check: any jet with non-finite pT/eta/phi rejects the event,
+    whatever its acceptance or ID flag; valid events are unchanged."""
+    from analyzer.modules.common.hadronic_susy import bad_jet_veto_mask
+
+    nan, inf = float("nan"), float("inf")
+    rows = [
+        ([50.0, 40.0], [0.0, 1.0], [0.0, 1.0], [True, True]),    # valid: keep
+        ([50.0, 40.0], [0.0, nan], [0.0, 1.0], [True, False]),   # NaN eta: fails ID and |eta|<5
+        ([50.0, 40.0], [0.0, inf], [0.0, 1.0], [True, False]),   # inf eta
+        ([50.0, 40.0], [0.0, -inf], [0.0, 1.0], [True, True]),   # -inf eta, ID flag True
+        ([50.0, nan], [0.0, 1.0], [0.0, 1.0], [True, True]),     # NaN pT
+        ([50.0, 10.0], [0.0, 1.0], [0.0, nan], [True, True]),    # NaN phi, below pT cut
+        ([50.0, 40.0], [0.0, 5.2], [0.0, 1.0], [True, False]),   # valid, outside |eta|<5: keep
+        ([50.0, 25.0], [0.0, 0.0], [0.0, 1.0], [True, False]),   # valid, below pT cut: keep
+        ([50.0, 40.0], [0.0, 4.5], [0.0, 1.0], [True, False]),   # valid bad forward jet: veto
+        ([], [], [], []),                                       # no jets: keep
+    ]
+    jets = ak.Array([{"pt": p, "eta": e, "phi": f, "ok": o} for p, e, f, o in rows])
+    assert ak.to_list(bad_jet_veto_mask(jets, "ok")) == [
+        True, False, False, False, False, False, True, True, False, True,
+    ]

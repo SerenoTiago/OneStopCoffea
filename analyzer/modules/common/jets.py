@@ -7,6 +7,7 @@ from analyzer.core.datasets import SampleType
 from analyzer.utils.structure_tools import flatten
 from analyzer.core.analysis_modules import ParameterSpec, ModuleParameterSpec
 import awkward as ak
+import numpy as np
 import itertools as it
 from attrs import define, field, evolve
 from .axis import RegularAxis
@@ -26,6 +27,167 @@ from analyzer.core.analysis_modules import (
 )
 
 logger = logging.getLogger("analyzer.modules")
+
+
+# ---------------------------------------------------------------------------
+# Jet ID bitmap, official correctionlib Jet ID and Run-3 jet veto map helpers
+# ---------------------------------------------------------------------------
+# Internal Jet.jetId bitmap (the NanoAOD <= v12 convention): bit 1 = Tight,
+# bit 2 = TightLepVeto.  Every consumer (JetIDExemption, VetoMap, ...) tests
+# these bits.
+JETID_TIGHT_BIT = 0b010
+JETID_TIGHT_LEP_VETO_BIT = 0b100
+
+# Inputs of the JME jetid.json.gz corrections (JMAR Jet ID page, NanoAODv13-v15
+# recipe).  ``multiplicity`` = chMultiplicity + neMultiplicity.
+JETID_INPUT_NAMES = (
+    "eta",
+    "chHEF",
+    "neHEF",
+    "chEmEF",
+    "neEmEF",
+    "muEF",
+    "chMultiplicity",
+    "neMultiplicity",
+    "multiplicity",
+)
+_JETID_REAL_INPUTS = ("eta", "chHEF", "neHEF", "chEmEF", "neEmEF", "muEF")
+
+# Run-3 JERC minimal selection of jets checked against the veto map
+# (JERC jet-veto-map page; JERC announcement of Sep 2025): pT > 15 GeV,
+# TightLepVeto, chEmEF + neEmEF < 0.9, no PF-muon overlap removal.
+JVM_MIN_PT = 15.0
+JVM_MAX_EM_FRACTION = 0.9
+
+# NanoAOD stores phi with reduced mantissa precision, so jets with a true phi
+# just inside +-pi are stored as e.g. +-3.1416016, outside the veto map's
+# [-pi, pi) domain, where the payload returns its default 0 ("not vetoed").
+# Such values are clamped into the edge bin they came from; anything further
+# than this tolerance beyond +-pi is treated as malformed.
+JVM_PHI_EDGE_TOLERANCE = 1e-3
+
+_CORRECTION_CACHE: dict = {}
+
+
+def load_correction(path, name):
+    """Return ``CorrectionSet.from_file(path)[name]``, cached per process.
+
+    Raises if the file or the correction is missing: there is deliberately
+    no fallback.
+    """
+    key = (path, name)
+    if key not in _CORRECTION_CACHE:
+        _CORRECTION_CACHE[key] = correctionlib.CorrectionSet.from_file(path)[name]
+    return _CORRECTION_CACHE[key]
+
+
+def check_jet_id_signature(corr):
+    names = tuple(i.name for i in corr.inputs)
+    if sorted(names) != sorted(JETID_INPUT_NAMES):
+        raise RuntimeError(
+            f"Jet ID correction {corr.name} has inputs {names}, "
+            f"expected {JETID_INPUT_NAMES}"
+        )
+
+
+def official_jet_id_bitmap(jets, tight_corr, tight_lep_veto_corr):
+    """Jagged int64 jetId bitmap from the JME correctionlib Jet ID payload.
+
+    Uses the stored NanoAOD energy fractions (defined w.r.t. the raw jet
+    energy) and multiplicities unchanged.  ``JETID_TIGHT_BIT`` is set if
+    ``tight_corr`` returns non-zero, ``JETID_TIGHT_LEP_VETO_BIT`` if
+    ``tight_lep_veto_corr`` does.  Jets with a non-finite real input fail
+    both (correctionlib binning would otherwise let NaN pass).
+    """
+    for corr in (tight_corr, tight_lep_veto_corr):
+        check_jet_id_signature(corr)
+    counts = ak.num(jets.eta, axis=1)
+
+    def flat(name, dtype):
+        return ak.to_numpy(ak.flatten(jets[name], axis=None)).astype(dtype)
+
+    values = {name: flat(name, np.float64) for name in _JETID_REAL_INPUTS}
+    # NanoAODv15 stores the multiplicities as uint8; widen before summing.
+    values["chMultiplicity"] = flat("chMultiplicity", np.int64)
+    values["neMultiplicity"] = flat("neMultiplicity", np.int64)
+    values["multiplicity"] = values["chMultiplicity"] + values["neMultiplicity"]
+
+    n = len(values["eta"])
+    bitmap = np.zeros(n, dtype=np.int64)
+    if n:
+        finite = np.ones(n, dtype=bool)
+        for name in _JETID_REAL_INPUTS:
+            finite &= np.isfinite(values[name])
+        if not finite.all():
+            logger.warning(
+                f"Jet ID: {int(np.count_nonzero(~finite))} jet(s) with non-finite "
+                "inputs; they fail Tight and TightLepVeto."
+            )
+            for name in _JETID_REAL_INPUTS:
+                values[name] = np.where(finite, values[name], 0.0)
+        for corr, bit in (
+            (tight_corr, JETID_TIGHT_BIT),
+            (tight_lep_veto_corr, JETID_TIGHT_LEP_VETO_BIT),
+        ):
+            passed = corr.evaluate(*(values[i.name] for i in corr.inputs)) != 0
+            bitmap |= np.where(passed & finite, bit, 0)
+    return ak.unflatten(bitmap, counts)
+
+
+def jet_veto_map_candidates(
+    jets,
+    min_pt=JVM_MIN_PT,
+    max_em_fraction=JVM_MAX_EM_FRACTION,
+    max_abs_eta=None,
+):
+    """Per-jet bool: jet is checked against the Run-3 veto map (JERC minimal
+    selection: pT > 15, TightLepVeto bit, chEmEF + neEmEF < 0.9).  No analysis
+    Jet-ID exemption, no PF-muon overlap removal.  ``max_abs_eta`` is a legacy
+    option; the nominal selection uses ``None`` (any |eta|)."""
+    mask = (
+        (jets.pt > min_pt)
+        & ((jets.jetId & JETID_TIGHT_LEP_VETO_BIT) != 0)
+        & ((jets.chEmEF + jets.neEmEF) < max_em_fraction)
+    )
+    if max_abs_eta is not None:
+        mask = mask & (abs(jets.eta) < max_abs_eta)
+    return mask
+
+
+def jet_veto_map_hits(corr, veto_type, jets, candidates):
+    """Per-jet bool: candidate jet lying in a vetoed (eta, phi) cell.
+
+    ``corr`` is the era's veto map correction (inputs: type, eta, phi).
+    Phi within ``JVM_PHI_EDGE_TOLERANCE`` beyond +-pi (NanoAOD precision
+    rounding) is clamped into the edge phi bin.  Candidates with non-finite
+    eta/phi, or |phi| further beyond pi, count as hits, so a malformed
+    coordinate never passes the veto silently.  |eta| beyond the map range
+    (5.191 for Summer24) evaluates to the payload default 0 (no coverage).
+    """
+    counts = ak.num(jets.eta, axis=1)
+    eta = ak.to_numpy(ak.flatten(jets.eta, axis=None)).astype(np.float64)
+    phi = ak.to_numpy(ak.flatten(jets.phi, axis=None)).astype(np.float64)
+    cand = ak.to_numpy(ak.flatten(candidates, axis=None)).astype(bool)
+    hit = np.zeros(len(eta), dtype=bool)
+    if len(eta):
+        valid = (
+            np.isfinite(eta)
+            & np.isfinite(phi)
+            & (np.abs(phi) <= np.pi + JVM_PHI_EDGE_TOLERANCE)
+        )
+        malformed = cand & ~valid
+        if malformed.any():
+            logger.warning(
+                f"Jet veto map: {int(np.count_nonzero(malformed))} candidate "
+                "jet(s) with malformed eta/phi; their events are vetoed."
+            )
+        phi_c = np.clip(
+            np.where(valid, phi, 0.0), -np.pi, np.nextafter(np.pi, -np.inf)
+        )
+        eta_c = np.where(valid, eta, 0.0)
+        in_map = corr.evaluate(veto_type, eta_c, phi_c) != 0
+        hit = cand & (in_map | ~valid)
+    return ak.unflatten(hit, counts)
 
 
 @define
@@ -172,9 +334,17 @@ class VetoMap(AnalyzerModule):
     max_abs_eta : float or None, optional
         Only jets with $|\eta|$ below this value are checked against the map.
         Defaults to 2.4 (historical behaviour).  ``None`` checks jets at any
-        $|\eta|$, as in the JME Run-3 recommendation; jets outside the map's
-        range evaluate to 0 (not vetoed).
+        $|\eta|$, as in the JERC Run-3 recommendation (used by the hadronic
+        SUSY configs); jets beyond the map's range (|eta| >= 5.191 for
+        Summer24) evaluate to the payload default 0 (not vetoed).
 
+    Notes
+    -----
+    Candidate jets and the map evaluation are shared with the diagnostics
+    through ``jet_veto_map_candidates`` / ``jet_veto_map_hits``: pT > 15,
+    TightLepVeto bit of ``jetId``, chEmEF + neEmEF < 0.9, no PF-muon overlap
+    removal; NanoAOD phi rounded beyond +-pi is clamped into the edge bin and
+    malformed coordinates veto the event.
     """
 
     input_col: Column
@@ -183,34 +353,18 @@ class VetoMap(AnalyzerModule):
     should_run: MetadataExpr = field(factory=lambda: IsRun(3))
     veto_type: str = "jetvetomap"
     max_abs_eta: float | None = 2.4
-    __corrections: dict = field(factory=dict)
 
     def run(self, columns, params):
-        map_name = columns.metadata["era"]["jet_veto_map"]["name"]
-        corr = self.getCorr(columns.metadata)[map_name]
+        corr = self.getCorr(columns.metadata)
         j = columns[self.input_col]
-        quality = (
-            (j.pt > 15)
-            & ((j.jetId & 0b100) != 0)
-            & ((j.chEmEF + j.neEmEF) < 0.9)
-        )
-        if self.max_abs_eta is not None:
-            quality = quality & (abs(j.eta) < self.max_abs_eta)
-        j = j[quality]
-        vetoes = corr.evaluate(self.veto_type, j.eta, j.phi)
-        failed = ak.any(vetoes != 0, axis=1)
-        addSelection(columns, self.selection_name, ~failed)
+        candidates = jet_veto_map_candidates(j, max_abs_eta=self.max_abs_eta)
+        hits = jet_veto_map_hits(corr, self.veto_type, j, candidates)
+        addSelection(columns, self.selection_name, ~ak.any(hits, axis=1))
         return columns, []
 
     def getCorr(self, metadata):
         info = metadata["era"]["jet_veto_map"]
-        path, name = info["file"], info["name"]
-        k = (path, name)
-        if k in self.__corrections:
-            return self.__corrections[k]
-        ret = correctionlib.CorrectionSet.from_file(path)
-        self.__corrections[k] = ret
-        return ret
+        return load_correction(info["file"], info["name"])
 
     def preloadForMeta(self, metadata):
         self.getCorr(metadata)
@@ -1015,10 +1169,17 @@ class JetID(AnalyzerModule):
         Column containing the output jetIds.
     Notes
     -----
-    - V12 has different recipe than V13, V14, V15 per JME POG.
-    - Previous versions don't have this issue and are unchanged.
-    - Input collections must be expected to have a jetId column
-      in nanoAOD V11 and below to be used as default.
+    - Official recipe (JME JMAR Jet ID page): if the era defines a ``jet_id``
+      block (``file``, ``tight``, ``tight_lep_veto``), Tight and TightLepVeto
+      are evaluated with that campaign's ``jetid.json.gz`` correctionlib
+      payload (see ``official_jet_id_bitmap``).  This is the only path for
+      eras that define it: if the payload cannot be loaded the module raises,
+      it never falls back to the hand-written criteria below.  Only valid for
+      NanoAOD V13-V15 (the payload inputs); other versions raise.
+    - Eras without a ``jet_id`` block keep the previous behaviour: V13-V15
+      hand-written Run-3 criteria, V12 forward repair of the stored bit,
+      stored ``jetId`` otherwise.
+    - Output bitmap: bit 0b010 = Tight, bit 0b100 = TightLepVeto.
     """
 
     input_col: Column
@@ -1029,6 +1190,16 @@ class JetID(AnalyzerModule):
         nanoversion = metadata["other_data"]["nanoversion"]
         nanoversion = "V"+nanoversion if "V" not in nanoversion else nanoversion
         jets = columns[self.input_col]
+        official = self.getOfficialCorrections(metadata)
+        if official is not None:
+            if nanoversion not in ["V13", "V14", "V15"]:
+                raise RuntimeError(
+                    f"Era {metadata['era']['name']} defines jet_id (correctionlib) "
+                    f"but the sample is NanoAOD {nanoversion}; the payload recipe "
+                    "applies to V13-V15 only."
+                )
+            columns[self.output_col] = official_jet_id_bitmap(jets, *official)
+            return columns, []
         if nanoversion in ["V13", "V14", "V15"]:
             eta = abs(jets.eta)
             jet_id_tight = ak.where(
@@ -1095,6 +1266,21 @@ class JetID(AnalyzerModule):
             jet_id = jets.jetId
         columns[self.output_col] = jet_id
         return columns, []
+
+    @staticmethod
+    def getOfficialCorrections(metadata):
+        """(Tight, TightLepVeto) corrections for eras with a ``jet_id``
+        block, else None."""
+        info = metadata["era"].get("jet_id")
+        if info is None:
+            return None
+        return (
+            load_correction(info["file"], info["tight"]),
+            load_correction(info["file"], info["tight_lep_veto"]),
+        )
+
+    def preloadForMeta(self, metadata):
+        self.getOfficialCorrections(metadata)
 
     def inputs(self, metadata):
         return [self.input_col]
