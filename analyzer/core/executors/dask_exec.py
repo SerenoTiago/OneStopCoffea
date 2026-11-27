@@ -31,6 +31,7 @@ from .condor_tools import createCondorPackage
 from .executor import CompletedTask, Executor
 from .finalizers import basicFinalizer
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
+from analyzer.core.run_report import ProcessingFailure, RunReport
 
 logger = logging.getLogger("analyzer")
 
@@ -103,8 +104,9 @@ class DaskRunException:
 @define
 class DaskRunResult:
     maybe_result: CompletedTask | ResultBase | None
-    maybe_exceptions: list[DaskRunException] = field(factory=list)
-    events_processed: int = 0
+    # ProcessingFailure records of the chunks merged into this result
+    maybe_exceptions: list[ProcessingFailure] = field(factory=list)
+    events_processed: int = 0  # successfully processed events only
 
     def __iadd__(self, other: DaskRunResult):
         if self.maybe_result is None and other.maybe_result is not None:
@@ -198,16 +200,24 @@ def getAnalyzerRunFunc(analyzer, task, timeout=120):
                     task.pipelines,
                 )
             return DaskRunResult(ret, [], chunk.nevents)
-        except Exception as e:
-            return DaskRunResult(None, [DaskRunException(chunk, e)], chunk.nevents)
+        except Exception as e:  # noqa: BLE001 - recorded, reported by the driver
+            failure = ProcessingFailure.fromException(
+                "chunk", e, metadata=task.metadata, output_name=task.output_name, chunk=chunk
+            )
+            return DaskRunResult(None, [failure], 0)
 
     return inner
 
 
 def dumpAndComplete(metadata, output_name, dask_result):
-    result, exceptions = dask_result.maybe_result, dask_result.maybe_exceptions
+    result, exceptions = dask_result.maybe_result, list(dask_result.maybe_exceptions)
     if result is not None:
-        result = result.toBytes()
+        try:
+            result = result.toBytes()
+        except Exception as e:  # noqa: BLE001 - the whole merged result is lost
+            exceptions.append(ProcessingFailure.fromException(
+                "task", e, metadata=metadata, output_name=output_name))
+            result = None
 
     return DaskRunResult(
         CompletedTask(result, metadata, output_name),
@@ -273,11 +283,15 @@ def run(
     max_sample_events=None,
     timeout=120,
     target_final_count=1,
+    report: RunReport | None = None,
 ):
+    report = report if report is not None else RunReport()
     tasks = {i: x for i, x in enumerate(tasks)}
 
     file_prep_tasks = {}
     file_prep_task_mapping = {}
+    file_prep_file_mapping = {}
+    complete_task_mapping = {}
 
     progress_bar = Progress(
         TextColumn("[progress.description]{task.description}"),
@@ -306,8 +320,9 @@ def run(
         )
         total_prep += len(needed_updates)
         file_prep_tasks[i] = set(futures)
-        for f in futures:
+        for f, update in zip(futures, needed_updates):
             file_prep_task_mapping[f] = i
+            file_prep_file_mapping[f] = update.args[0]
 
     progress_bar.update(bar_prep, total=total_prep)
     # progress_bar.update(bar_events, total=0)
@@ -317,8 +332,10 @@ def run(
     # all_merge_tasks = set()
     all_complete_tasks = set()
 
-    def handleTaskProcess(n_events, completion_tasks, analysis_tasks, merge_tasks):
+    def handleTaskProcess(n_events, completion_tasks, analysis_tasks, merge_tasks, index):
         nonlocal total_events, total_chunks
+        for f in completion_tasks:
+            complete_task_mapping[f] = index
         as_comp.update(completion_tasks)
         # as_comp.update(analysis_tasks)
         # as_comp.update(merge_tasks)
@@ -343,7 +360,7 @@ def run(
                 timeout=timeout,
                 target_final_count=target_final_count,
             )
-            handleTaskProcess(n_events, completion_tasks, analysis_tasks, merge_tasks)
+            handleTaskProcess(n_events, completion_tasks, analysis_tasks, merge_tasks, i)
 
     with progress_bar:
         for batch in as_comp.batches():
@@ -357,15 +374,21 @@ def run(
                 #             progress_bar.update(bar_events, advance=chunk.nevents)
                 #         continue
 
+                error = None
                 try:
                     result = future.result()
-                except Exception as e:
-                    logger.warning(e)
+                except Exception as e:  # noqa: BLE001 - recorded below
+                    error = e
                     result = None
 
                 if future in file_prep_task_mapping:
                     progress_bar.update(bar_prep, advance=1)
                     index = file_prep_task_mapping.pop(future)
+                    path = file_prep_file_mapping.pop(future, None)
+                    if error is not None:
+                        report.recordFailure(ProcessingFailure.fromException(
+                            "preparation", error, metadata=tasks[index].metadata,
+                            output_name=tasks[index].output_name, file_path=path))
                     if result is not None:
                         tasks[index].file_set.updateFileInfo(result)
                     future.cancel()
@@ -385,20 +408,27 @@ def run(
                             )
                         )
                         handleTaskProcess(
-                            n_events, completion_tasks, analysis_tasks, merge_tasks
+                            n_events, completion_tasks, analysis_tasks, merge_tasks, index
                         )
 
                 elif future in all_complete_tasks:
+                    index = complete_task_mapping.pop(future, None)
                     if result is None:
+                        # Worker loss (KilledWorker), merge or scheduler failure:
+                        # everything merged into this future is lost.
+                        task = tasks[index] if index is not None else None
+                        report.recordFailure(ProcessingFailure.fromException(
+                            "task", error if error is not None else RuntimeError("no result"),
+                            metadata=task.metadata if task else None,
+                            output_name=task.output_name if task else None))
+                        future.cancel()
                         continue
+                    for failure in result.maybe_exceptions:
+                        report.recordFailure(failure)
                     ret = result.maybe_result
                     progress_bar.update(bar_completed, advance=result.events_processed)
                     if ret.result is not None:
                         yield ret
-                    else:
-                        logger.warning(
-                            f"Result was None. Encountered exceptions during execution:\n{result.maybe_exceptions}"
-                        )
 
                     future.cancel()
                 # elif future in all_analysis_tasks:
@@ -436,7 +466,7 @@ class LocalDaskExecutor(Executor):
 
         self.client = Client(self.cluster)
 
-    def run(self, analyzer, tasks, max_sample_events=None):
+    def run(self, analyzer, tasks, max_sample_events=None, report=None):
         with self.cluster:
             yield from run(
                 self.client,
@@ -447,6 +477,7 @@ class LocalDaskExecutor(Executor):
                 max_sample_events=max_sample_events,
                 timeout=self.timeout,
                 target_final_count=self.target_final_count,
+                report=report,
             )
 
 
@@ -471,7 +502,7 @@ class LPCCondorDask(Executor):
     client: Any = None
     target_final_count: int = 1
 
-    def run(self, analyzer, tasks, max_sample_events=None):
+    def run(self, analyzer, tasks, max_sample_events=None, report=None):
         with self.cluster:
             yield from run(
                 self.client,
@@ -482,6 +513,7 @@ class LPCCondorDask(Executor):
                 max_sample_events=max_sample_events,
                 timeout=self.timeout,
                 target_final_count=self.target_final_count,
+                report=report,
             )
 
     def setup(self, needed_resources):

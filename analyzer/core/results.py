@@ -207,6 +207,17 @@ class ResultGroup(ResultBase):
                 not intersection.empty
             ):
                 raise ResultIntegrityError(f"Overlapping Provenance.\n{intersection}")
+            from analyzer.core.event_collection import rangeOverlaps
+
+            mine = self["_provenance"].file_set.files
+            theirs = other["_provenance"].file_set.files
+            for fname in set(mine) & set(theirs):
+                overlaps = rangeOverlaps(mine[fname].chunks, theirs[fname].chunks)
+                if overlaps:
+                    raise ResultIntegrityError(
+                        f"Overlapping provenance for {self.name}, file {fname}: "
+                        f"entry ranges {overlaps[:5]} were processed more than once."
+                    )
 
     def __iadd__(self, other):
         self.checkOk(other)

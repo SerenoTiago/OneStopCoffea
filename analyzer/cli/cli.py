@@ -45,6 +45,20 @@ def cli(log_level):
 @click.option("--max-sample-events", type=int, default=None)
 @click.option("--filter-dataset", type=str, default=None)
 @click.option("--filter-sample", type=str, default=None)
+@click.option(
+    "--strict/--permissive",
+    default=False,
+    help="Strict: exit with status 3 if any processing failure was recorded or the "
+    "intended inputs are not fully covered. Permissive (default, legacy): report "
+    "only. A failed result write exits with status 4 in both modes.",
+)
+@click.option(
+    "--summary",
+    "summary_path",
+    type=click.Path(dir_okay=False),
+    default=None,
+    help="Run summary JSON (default: <output>/run_summary.json).",
+)
 def run(
     input,
     output,
@@ -52,17 +66,26 @@ def run(
     max_sample_events,
     filter_dataset,
     filter_sample,
+    strict,
+    summary_path,
 ):
+    import sys
     from analyzer.core.running import runFromPath
 
-    runFromPath(
+    report = runFromPath(
         input,
         output,
         executor,
         max_sample_events=max_sample_events,
         filter_dataset=filter_dataset,
         filter_sample=filter_sample,
+        strict=strict,
+        summary_path=summary_path,
+        return_report=True,
     )
+    code = report.exitCode()
+    if code:
+        sys.exit(code)
 
 
 @cli.command()
@@ -185,6 +208,19 @@ def check(files, configuration, only_bad):
 @click.option("--executor", "-e", type=str, required=True)
 @click.option("--filter-dataset", type=str, default=None)
 @click.option("--filter-sample", type=str, default=None)
+@click.option(
+    "--strict/--permissive",
+    default=False,
+    help="Strict: exit with status 3 unless all missing work was recovered "
+    "(see osca run --help).",
+)
+@click.option(
+    "--summary",
+    "summary_path",
+    type=click.Path(dir_okay=False),
+    default=None,
+    help="Run summary JSON (default: <output>/run_summary.json).",
+)
 def patch(
     inputs,
     output,
@@ -192,17 +228,25 @@ def patch(
     executor,
     filter_dataset,
     filter_sample,
+    strict,
+    summary_path,
 ):
+    import sys
     from analyzer.core.running import patchFromPath
 
-    patchFromPath(
+    report = patchFromPath(
         configuration,
         inputs,
         output,
         executor,
         filter_dataset=filter_dataset,
         filter_sample=filter_sample,
+        strict=strict,
+        summary_path=summary_path,
     )
+    code = report.exitCode()
+    if code:
+        sys.exit(code)
 
 
 @cli.command()
@@ -308,6 +352,7 @@ def postprocess(
 )
 def merge(inputs, output, group_by):
     from analyzer.core.results import loadResults, ResultGroup
+    from analyzer.utils.atomic_io import atomicWriteBytes
     from pathlib import Path
 
     print(f"Loading {len(inputs)} files...")
@@ -325,8 +370,7 @@ def merge(inputs, output, group_by):
                 results={dataset_name: res[dataset_name]},
                 metadata=res.metadata,
             )
-            with open(output / f"{dataset_name}.result", "wb") as f:
-                f.write(ds_res.toBytes())
+            atomicWriteBytes(output / f"{dataset_name}.result", ds_res.toBytes())
     elif group_by == "sample":
         output = Path(output)
         output.mkdir(exist_ok=True, parents=True)
@@ -346,11 +390,11 @@ def merge(inputs, output, group_by):
                     },
                     metadata=res.metadata,
                 )
-                with open(output / f"{dataset_name}__{sample_name}.result", "wb") as f:
-                    f.write(sample_res.toBytes())
+                atomicWriteBytes(
+                    output / f"{dataset_name}__{sample_name}.result", sample_res.toBytes()
+                )
     elif group_by == "none":
-        with open(output, "wb") as f:
-            f.write(res.toBytes())
+        atomicWriteBytes(output, res.toBytes())
 
 
 @cli.group()

@@ -97,13 +97,17 @@ class FileInfo:
     target_chunk_size: int | None = None
 
     def checkCompatible(self, other: FileInfo):
-        if (
-            self.target_chunk_size != other.target_chunk_size
-            or self.nevents != other.nevents
-            or self.schema_name != other.schema_name
-            or self.tree_name != other.tree_name
-        ):
-            raise RuntimeError()
+        diff = [
+            f"{name}: {getattr(self, name)!r} vs {getattr(other, name)!r}"
+            for name in ("target_chunk_size", "nevents", "schema_name", "tree_name")
+            if getattr(self, name) != getattr(other, name)
+        ]
+        if diff:
+            raise RuntimeError(
+                f"Incompatible bookkeeping for file {self.file_path} ({'; '.join(diff)}). "
+                "Chunks of one file processed with different chunk sizes or event "
+                "counts cannot be combined safely (possible double counting)."
+            )
 
     def __iadd__(self, other: FileInfo):
         self.checkCompatible(other)
@@ -167,7 +171,8 @@ class FileInfo:
 
     @property
     def empty(self):
-        return not isinstance(self.chunks, None) and not self.chunks
+        """Chunked, with no chunks left (an unchunked file is not empty)."""
+        return self.chunks is not None and not self.chunks
 
     @property
     def is_chunked(self):
@@ -188,14 +193,16 @@ class FileInfo:
 
 
 def buildMissingFileset(
-    source_description: SourceDescription, file_set: FileSet
+    source_description: SourceDescription, file_set: FileSet, location_priorities=None
 ) -> FileSet:
     """
     Two cases:
       1. The file never got preprocessed or none of the chunks ran. In this case, we add the empty file to the return set.
       2. The file was preprocesses but not all the chunks successfully ran. In this case, we compute the chunking based on the target chunk size and number of events, then take the difference.
     """
-    missing_files = source_description.getMissing(file_set)
+    missing_files = source_description.getMissing(
+        file_set, location_priorities=location_priorities
+    )
     fs = file_set.asMaximal()
     missing_chunks = fs - file_set
     return missing_files + missing_chunks
@@ -249,7 +256,7 @@ class FileListCollection(SourceDescription):
             },
         )
 
-    def getMissing(self, file_set: FileSet) -> FileSet:
+    def getMissing(self, file_set: FileSet, **kwargs) -> FileSet:
         files = [x for x in self.files if x not in file_set.files]
         return FileSet(
             files={
@@ -257,6 +264,23 @@ class FileListCollection(SourceDescription):
                 for x in files
             },
         )
+
+
+def rangeOverlaps(a, b):
+    """Pairs ``(ra, rb)`` of half-open entry ranges from ``a`` and ``b`` that
+    overlap (an identical range is an overlap)."""
+    a, b = sorted(a or ()), sorted(b or ())
+    out = []
+    j0 = 0
+    for ra in a:
+        while j0 < len(b) and b[j0][1] <= ra[0]:
+            j0 += 1
+        j = j0
+        while j < len(b) and b[j][0] < ra[1]:
+            if b[j][1] > ra[0]:
+                out.append((tuple(ra), tuple(b[j])))
+            j += 1
+    return out
 
 
 def chunkN(nevents, chunk_size):
@@ -362,13 +386,14 @@ class FileSet:
     def __isub__(self, other):
         common_files = set(self.files).intersection(other.files)
         for fname in common_files:
-            if self.files[fname] is None != other.files[fname] is None:
-                raise RuntimeError()
+            if (self.files[fname] is None) != (other.files[fname] is None):
+                raise RuntimeError(f"Cannot subtract file {fname}: present on one side only")
             if self.files[fname] is None and other.files[fname] is None:
                 del self.files[fname]
+                continue
 
-            steps_self = set(self.files[fname].chunks)
-            steps_other = set(other.files[fname].chunks)
+            steps_self = set(self.files[fname].chunks or ())
+            steps_other = set(other.files[fname].chunks or ())
             steps_new = steps_self - steps_other
             self.files[fname].chunks = steps_new
 
@@ -430,7 +455,22 @@ class FileSet:
                 continue
             yield from iter(v.toFileChunks())
 
+    def unprepared(self):
+        """Paths of files whose event count is unknown (preparation failed or
+        was not attempted); they cannot be chunked."""
+        return sorted(x for x, y in self.files.items() if y.nevents is None)
+
     def toChunked(self, chunk_size):
+        """Chunk every file with a known event count.  Files without one
+        cannot be processed; they are left out of the returned set but stay in
+        ``self`` (intended work), are listed in a warning, and must be counted
+        as failed or missing by the caller (see ``RunReport``)."""
+        unprepared = self.unprepared()
+        if unprepared:
+            logger.warning(
+                f"{len(unprepared)} file(s) without an event count cannot be chunked "
+                f"and are not processed: {unprepared}"
+            )
         files = {
             x: y.chunked(chunk_size) if y.chunks is None else y
             for x, y in self.files.items()

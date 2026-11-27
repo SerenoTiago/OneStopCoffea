@@ -25,12 +25,17 @@ class Saver:
         self.output = output
 
     def __call__(self, key, result):
+        """Write atomically (temporary file + rename in the output directory);
+        never overwrites an existing result.  Returns the path written."""
+        from analyzer.utils.atomic_io import atomicWriteBytes
+
+        if result is None:
+            raise RuntimeError(f"No serialized result to save for {key}")
         self.output.mkdir(exist_ok=True, parents=True)
         output_file = self.output / f"{key}.result"
         real_path = getUniqueFilename(output_file)
         logger.info(f"Saving file '{real_path}'")
-        with open(real_path, "wb") as f:
-            f.write(result)
+        return atomicWriteBytes(real_path, result)
 
 
 def getRepos(extra_dataset_paths=None, extra_era_paths=None):
@@ -127,17 +132,51 @@ def getTasksExplicit(
     return ret
 
 
-def runTasks(analyzer, tasks, executor, output, max_sample_events=None):
+SUMMARY_NAME = "run_summary.json"
+
+
+def runTasks(
+    analyzer, tasks, executor, output, max_sample_events=None, strict=False, summary_path=None
+):
+    """Run ``tasks`` and write their results and a run summary.
+
+    Returns the ``RunReport``.  A result's provenance counts as processed only
+    once the result has been written; failed writes, failed chunks, files
+    that could not be prepared and executor errors are recorded as failures
+    (see ``analyzer.core.run_report``).  The summary is written to
+    ``summary_path`` (default ``<output>/run_summary.json``, a new name if
+    that exists) even if the executor raises.
+    """
+    from analyzer.core.run_report import ProcessingFailure, RunReport
+
+    report = RunReport(strict=strict, max_sample_events=max_sample_events)
+    report.registerTasks(tasks)
+    output = Path(output)
+    summary_path = Path(summary_path) if summary_path else getUniqueFilename(output / SUMMARY_NAME)
+
     needed_resources = set()
     for task in tasks:
         needed_resources |= set(analyzer.neededResources(task.metadata))
     needed_resources = list(needed_resources)
-    executor.setup(needed_resources)
 
     saver = Saver(output)
-
-    for result in executor.run(analyzer, tasks, max_sample_events=max_sample_events):
-        saver(result.output_name, result.result)
+    try:
+        executor.setup(needed_resources)
+        for result in executor.run(
+            analyzer, tasks, max_sample_events=max_sample_events, report=report
+        ):
+            try:
+                path = saver(result.output_name, result.result)
+            except Exception as e:  # noqa: BLE001 - recorded; exit status != 0
+                report.recordWriteFailure(result.output_name, result.result, e)
+                continue
+            report.recordWritten(result.output_name, result.result, path)
+    except BaseException as e:
+        report.recordFailure(ProcessingFailure.fromException("executor", e))
+        report.writeSummary(summary_path)
+        raise
+    report.writeSummary(summary_path)
+    return report
 
 
 def runFromPath(
@@ -149,6 +188,9 @@ def runFromPath(
     filter_sample=None,
     limit_pipelines=None,
     return_analyzer=False,
+    strict=False,
+    summary_path=None,
+    return_report=False,
 ):
     from analyzer.utils.querying import BasePattern
     from analyzer.core.serialization import converter
@@ -183,11 +225,14 @@ def runFromPath(
     logger.info(
         f"Preparing to run {len(tasks)} tasks. Max events per sample is {max_sample_events}"
     )
-    runTasks(
-        analysis.analyzer, tasks, executor, output, max_sample_events=max_sample_events
+    report = runTasks(
+        analysis.analyzer, tasks, executor, output, max_sample_events=max_sample_events,
+        strict=strict, summary_path=summary_path,
     )
     if return_analyzer:
         return analysis.analyzer
+    if return_report:
+        return report
 
 
 def patchFromPath(
@@ -198,6 +243,8 @@ def patchFromPath(
     filter_dataset=None,
     filter_sample=None,
     limit_pipelines=None,
+    strict=False,
+    summary_path=None,
 ):
 
     from analyzer.utils.querying import BasePattern
@@ -230,7 +277,11 @@ def patchFromPath(
     present = set((x["dataset_name"], x["sample_name"]) for _, x in provenances)
     missing = sorted(all_samples - present)
     missing_tasks = getTasksExplicit(
-        dataset_repo, era_repo, analysis.event_collections, missing
+        dataset_repo,
+        era_repo,
+        analysis.event_collections,
+        missing,
+        location_priorities=analysis.location_priorities,
     )
 
     # matched = getMatchedCollections(dataset_repo, analysis.event_collections)
@@ -249,10 +300,15 @@ def patchFromPath(
             era_repo,
             analysis.event_collections,
             [(dataset_name, sample_name)],
+            location_priorities=analysis.location_priorities,
         )[0]
-        task.file_set = buildMissingFileset(source, provenance.file_set)
+        task.file_set = buildMissingFileset(
+            source, provenance.file_set, location_priorities=analysis.location_priorities
+        )
         if not task.file_set.empty:
             all_tasks.append(task)
 
     logger.info(f"Preparing to run {len(all_tasks)} tasks.")
-    runTasks(analysis.analyzer, all_tasks, executor, output)
+    return runTasks(
+        analysis.analyzer, all_tasks, executor, output, strict=strict, summary_path=summary_path
+    )

@@ -255,7 +255,12 @@ class AnalyzerModule(BaseAnalyzerModule):
             params = self.filterParams(columns.metadata, params)
             return self.__run(columns, params)
         except Exception as e:
-            logger.exception(f"An exception occurred while running module {self}. {e}")
+            # One line here; the executor records the traceback with the chunk
+            # (analyzer.core.run_report), so it is not repeated per module.
+            logger.error(
+                f"An exception occurred while running module {self.name()}: "
+                f"{type(e).__name__}: {e}"
+            )
             raise e
 
 

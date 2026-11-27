@@ -27,7 +27,11 @@ class CompletedTask:
 class Executor(abc.ABC):
 
     @abc.abstractmethod
-    def run(self, analyzer, tasks: list[ExecutionTask], max_sample_events=None): ...
+    def run(self, analyzer, tasks: list[ExecutionTask], max_sample_events=None, report=None):
+        """Yield ``CompletedTask``s.  Every failed unit of work (file
+        preparation, chunk, task) must be recorded in ``report``
+        (``analyzer.core.run_report.RunReport``) instead of being dropped
+        silently."""
 
     def setup(self, needed_resources): ...
 

@@ -6,6 +6,8 @@ from .executor import Executor, CompletedTask
 import logging
 from attrs import define
 
+from analyzer.core.run_report import ProcessingFailure, RunReport
+
 logger = logging.getLogger("analyzer")
 
 
@@ -14,7 +16,13 @@ class ImmediateExecutor(Executor):
     chunk_size: int = 100000
     deepcopy_analyzer: bool = True
 
-    def run(self, analyzer, tasks, max_sample_events=None):
+    def run(self, analyzer, tasks, max_sample_events=None, report: RunReport | None = None):
+        """Process chunks one by one.  Failures are handled per file
+        (preparation) and per chunk (analysis and serialization): each is
+        recorded in ``report`` and the remaining work of the sample still
+        runs.  Failed chunks never yield a result, so they are absent from the
+        written provenance and recoverable with ``osca patch``."""
+        report = report if report is not None else RunReport()
         if self.deepcopy_analyzer:
             orig_analyzer = copy.deepcopy(analyzer)
         else:
@@ -27,8 +35,13 @@ class ImmediateExecutor(Executor):
                 file_set.updateFromCache()
                 needed_updates = file_set.getNeededUpdatesFuncs()
                 for update in needed_updates:
-                    update()
-                    file_set.updateFileInfo(update())
+                    try:
+                        file_set.updateFileInfo(update())
+                    except Exception as e:  # noqa: BLE001 - recorded, file stays intended work
+                        report.recordFailure(ProcessingFailure.fromException(
+                            "preparation", e, metadata=task.metadata,
+                            output_name=task.output_name, file_path=update.args[0]))
+                        continue
                     if (
                         max_sample_events
                         and file_set.total_file_events >= max_sample_events
@@ -36,20 +49,23 @@ class ImmediateExecutor(Executor):
                         break
                 chunked = file_set.toChunked(max_sample_events or self.chunk_size)
                 for chunk in chunked.iterChunks():
-                    if self.deepcopy_analyzer:
-                        analyzer = copy.deepcopy(orig_analyzer)
-                    else:
-                        analyzer = orig_analyzer
-                    result = analyzer.run(chunk, task.metadata, task.pipelines)
-                    result.finalize(basicFinalizer)
-                    yield CompletedTask(
-                        result.toBytes(), task.metadata, task.output_name
-                    )
+                    try:
+                        if self.deepcopy_analyzer:
+                            analyzer = copy.deepcopy(orig_analyzer)
+                        else:
+                            analyzer = orig_analyzer
+                        result = analyzer.run(chunk, task.metadata, task.pipelines)
+                        result.finalize(basicFinalizer)
+                        data = result.toBytes()
+                    except Exception as e:  # noqa: BLE001 - recorded per chunk
+                        report.recordFailure(ProcessingFailure.fromException(
+                            "chunk", e, metadata=task.metadata,
+                            output_name=task.output_name, chunk=chunk))
+                        continue
+                    yield CompletedTask(data, task.metadata, task.output_name)
                     if max_sample_events:
                         break
-            except Exception:
-                # A single unreachable/missing remote file should not abort the whole run.
-                logger.warning(
-                    f"Skipping task {task.output_name} due to an error", exc_info=True
-                )
+            except Exception as e:  # noqa: BLE001 - unexpected task-level failure
+                report.recordFailure(ProcessingFailure.fromException(
+                    "task", e, metadata=task.metadata, output_name=task.output_name))
                 continue
