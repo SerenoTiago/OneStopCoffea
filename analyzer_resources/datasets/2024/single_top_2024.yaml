@@ -1,0 +1,81 @@
+- name: single_top_2024
+  title: "Single $t$"
+  sample_type: MC
+  era: "2024"
+  other_data:
+    nanoversion: "V15"
+  # t-channel (4FS, powheg-madspin), tW (powheg, DR) and s-channel (4FS,
+  # amc@NLO) single top, split by decay; VBF-like samples excluded.  x_sec in
+  # fb = sigma(13.6 TeV) x BR.  sigma: LHC Top WG twiki
+  # LHCPhysics/SingleTopNNLORef (r26, 2026-10-02; mt = 172.5 GeV,
+  # PDF4LHC21): t-channel NNLO top 145.0 pb, antitop 87.2 pb; tW NLO+NNLL
+  # 87.9 pb for t + tbar, i.e. 43.95 pb each; s-channel NNLO top 7.244 pb,
+  # antitop 4.534 pb.  The 5FS inclusive t-channel value is used for the 4FS
+  # samples.  BR(W -> l nu, l = e, mu, tau) = 0.324, so 2L2Nu 0.105, LNu2Q
+  # 0.438, 4Q 0.457 (same BR set as tt_*_2024).  The tau content was checked
+  # in GenPart (first 5000 events of one file per sample, 2026-10-25): tau is
+  # 0.32-0.34 of the leptonic W decays in every LNu/2L2Nu/LNu2Q/s-channel
+  # sample, and the number of leptonic and hadronic Ws per event matches the
+  # dataset name, so the l = e, mu, tau BR applies.  Not cross-checked
+  # against XSDB or GenXSecAnalyzer (XSDB unreachable from cmslpc,
+  # 2026-10-25).  The 2023 single_top values were not used: they look like
+  # inclusive production cross sections without the decay BR (cf. the
+  # tt_dileptonic note).
+  # Powheg and amc@NLO samples contain negative generator weights: normalize
+  # with mc_normalization: sign_genweight.
+  # n_events: DAS dataset.nevents, equal to the sum of file.nevents over all
+  # files (dasgoclient, 2026-10-25).  All 12 datasets are VALID; the only
+  # other 2024 NanoAODv15 versions are JMENano/BTVNano custom flavours (not
+  # used), and there are no extensions.
+  samples:
+  # t-channel
+  - name: TbarBQtoLNu_tchannel
+    n_events: 22102160
+    das_path: /TbarBQtoLNu-t-channel-4FS_TuneCP5_13p6TeV_powheg-madspin-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 28252.8  # 87.2 pb x 0.324
+  - name: TbarBQto2Q_tchannel
+    n_events: 43273264
+    das_path: /TbarBQto2Q-t-channel-4FS_TuneCP5_13p6TeV_powheg-madspin-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 58947.2  # 87.2 pb x 0.676
+  - name: TBbarQtoLNu_tchannel
+    n_events: 44258039
+    das_path: /TBbarQtoLNu-t-channel-4FS_TuneCP5_13p6TeV_powheg-madspin-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 46980  # 145.0 pb x 0.324
+  - name: TBbarQto2Q_tchannel
+    n_events: 87576444
+    das_path: /TBbarQto2Q-t-channel-4FS_TuneCP5_13p6TeV_powheg-madspin-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 98020  # 145.0 pb x 0.676
+  # tW
+  - name: TWminusto2L2Nu
+    n_events: 14998000
+    das_path: /TWminusto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 4614.75  # 43.95 pb x 0.105
+  - name: TbarWplusto2L2Nu
+    n_events: 15000000
+    das_path: /TbarWplusto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 4614.75  # 43.95 pb x 0.105
+  - name: TWminustoLNu2Q
+    n_events: 28763293
+    das_path: /TWminustoLNu2Q_TuneCP5_13p6TeV_powheg-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 19250.1  # 43.95 pb x 0.438
+  - name: TbarWplustoLNu2Q
+    n_events: 29395659
+    das_path: /TbarWplustoLNu2Q_TuneCP5_13p6TeV_powheg-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 19250.1  # 43.95 pb x 0.438
+  - name: TWminusto4Q
+    n_events: 23999000
+    das_path: /TWminusto4Q_TuneCP5_13p6TeV_powheg-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 20085.15  # 43.95 pb x 0.457
+  - name: TbarWplusto4Q
+    n_events: 24000000
+    das_path: /TbarWplusto4Q_TuneCP5_13p6TeV_powheg-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 20085.15  # 43.95 pb x 0.457
+  # s-channel (leptonic)
+  - name: TbarBtoLminusNuB_schannel
+    n_events: 7980999
+    das_path: /TbarBtoLminusNuB-s-channel-4FS_TuneCP5_13p6TeV_amcatnlo-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 1469.016  # 4.534 pb x 0.324
+  - name: TBbartoLplusNuBbar_schannel
+    n_events: 12999000
+    das_path: /TBbartoLplusNuBbar-s-channel-4FS_TuneCP5_13p6TeV_amcatnlo-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
+    x_sec: 2347.056  # 7.244 pb x 0.324

@@ -20,52 +20,52 @@
   - name: WToLNu4Jets_HT40to100_MLNu0to120
     n_events: 361395701
     das_path: /WtoLNu-4Jets_Bin-HT-40to100-MLNu-0to120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 4260000  # XSDB 4260 pb
+    x_sec: 4260000  
   - name: WToLNu4Jets_HT40to100_MLNu120
     n_events: 43791645
     das_path: /WtoLNu-4Jets_Bin-HT-40to100-MLNu-120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 20650  # XSDB 20.65 pb
+    x_sec: 20650  
   - name: WToLNu4Jets_HT100to400_MLNu0to120
     n_events: 375281609
     das_path: /WtoLNu-4Jets_Bin-HT-100to400-MLNu-0to120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 1636000  # XSDB 1636 pb
+    x_sec: 1636000  
   - name: WToLNu4Jets_HT100to400_MLNu120
     n_events: 22905968
     das_path: /WtoLNu-4Jets_Bin-HT-100to400-MLNu-120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 10180  # XSDB 10.18 pb
+    x_sec: 10180  
   - name: WToLNu4Jets_HT400to800_MLNu0to120
     n_events: 124386168
     das_path: /WtoLNu-4Jets_Bin-HT-400to800-MLNu-0to120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 59860  # XSDB 59.86 pb
+    x_sec: 59860  
   - name: WToLNu4Jets_HT400to800_MLNu120
     n_events: 14880703
     das_path: /WtoLNu-4Jets_Bin-HT-400to800-MLNu-120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 526  # XSDB 0.526 pb
+    x_sec: 526
   - name: WToLNu4Jets_HT800to1500_MLNu0to120
     n_events: 15283623
     das_path: /WtoLNu-4Jets_Bin-HT-800to1500-MLNu-0to120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 6226  # XSDB 6.226 pb
+    x_sec: 6226
   - name: WToLNu4Jets_HT800to1500_MLNu120
     n_events: 12681807
     das_path: /WtoLNu-4Jets_Bin-HT-800to1500-MLNu-120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 62.45  # XSDB 0.06245 pb
+    x_sec: 62.45
   - name: WToLNu4Jets_HT1500to2500_MLNu0to120
     n_events: 15480230
     das_path: /WtoLNu-4Jets_Bin-HT-1500to2500-MLNu-0to120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 450.3  # XSDB 0.4503 pb
+    x_sec: 450.3
   - name: WToLNu4Jets_HT1500to2500_MLNu120
     n_events: 15097108
     das_path: /WtoLNu-4Jets_Bin-HT-1500to2500-MLNu-120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 5.052  # XSDB 0.005052 pb
+    x_sec: 5.052
   - name: WToLNu4Jets_HT2500_MLNu0to120
     n_events: 13634921
     das_path: /WtoLNu-4Jets_Bin-HT-2500-MLNu-0to120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 30.85  # XSDB 0.03085 pb
+    x_sec: 30.85
   - name: WToLNu4Jets_HT2500_MLNu120
     n_events: 14086002
     das_path: /WtoLNu-4Jets_Bin-HT-2500-MLNu-120_TuneCP5_13p6TeV_madgraphMLM-pythia8/RunIII2024Summer24NanoAODv15-150X_mcRun3_2024_realistic_v2-v2/NANOAODSIM
-    x_sec: 0.3781  # XSDB 0.0003781 pb
-
+    x_sec: 0.3781
+    
 # ============================================================
 # Legacy NLO aMC@NLO FxFx W->lnu samples (2J only, PTLNu-binned), retained
 # for reference.  Superseded by the LO MLM HT x MLNu-binned family above;

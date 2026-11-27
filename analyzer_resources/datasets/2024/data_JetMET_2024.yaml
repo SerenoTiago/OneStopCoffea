@@ -1,0 +1,62 @@
+# 2024 JetMET data, NanoAODv15 (MINIv6NANOv15, CMSSW_15_0_2): re-NANO of the
+# 2024CDEReprocessing (C-E) and PromptReco (F-I) MiniAODv6, matching the
+# Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15 corrections in
+# eras/2024.yaml.  JetMET0 and JetMET1 are event-split halves of the same
+# stream and are both included.  Run2024B is omitted: it has no v15 dataset.
+# Run2024I has two prompt versions (v1, v2) covering disjoint runs; both are
+# needed.  n_events are the DAS totals (all datasets VALID, checked 2026-10-26).
+- name: data_JetMET_2024
+  title: Data
+  sample_type: Data
+  era: "2024"
+  other_data:
+    nanoversion: "V15"
+  samples:
+  - name: Run2024C-MINIv6NANOv15-v1_JetMET0
+    n_events: 69348871
+    das_path: /JetMET0/Run2024C-MINIv6NANOv15-v1/NANOAOD
+  - name: Run2024C-MINIv6NANOv15-v1_JetMET1
+    n_events: 69648563
+    das_path: /JetMET1/Run2024C-MINIv6NANOv15-v1/NANOAOD
+  - name: Run2024D-MINIv6NANOv15-v1_JetMET0
+    n_events: 75958774
+    das_path: /JetMET0/Run2024D-MINIv6NANOv15-v1/NANOAOD
+  - name: Run2024D-MINIv6NANOv15-v1_JetMET1
+    n_events: 75810110
+    das_path: /JetMET1/Run2024D-MINIv6NANOv15-v1/NANOAOD
+  - name: Run2024E-MINIv6NANOv15-v1_JetMET0
+    n_events: 123673375
+    das_path: /JetMET0/Run2024E-MINIv6NANOv15-v1/NANOAOD
+  - name: Run2024E-MINIv6NANOv15-v1_JetMET1
+    n_events: 123602626
+    das_path: /JetMET1/Run2024E-MINIv6NANOv15-v1/NANOAOD
+  - name: Run2024F-MINIv6NANOv15-v2_JetMET0
+    n_events: 309079689
+    das_path: /JetMET0/Run2024F-MINIv6NANOv15-v2/NANOAOD
+  - name: Run2024F-MINIv6NANOv15-v2_JetMET1
+    n_events: 309604079
+    das_path: /JetMET1/Run2024F-MINIv6NANOv15-v2/NANOAOD
+  - name: Run2024G-MINIv6NANOv15-v2_JetMET0
+    n_events: 401015801
+    das_path: /JetMET0/Run2024G-MINIv6NANOv15-v2/NANOAOD
+  - name: Run2024G-MINIv6NANOv15-v2_JetMET1
+    n_events: 397200034
+    das_path: /JetMET1/Run2024G-MINIv6NANOv15-v2/NANOAOD
+  - name: Run2024H-MINIv6NANOv15-v2_JetMET0
+    n_events: 55794457
+    das_path: /JetMET0/Run2024H-MINIv6NANOv15-v2/NANOAOD
+  - name: Run2024H-MINIv6NANOv15-v2_JetMET1
+    n_events: 55790857
+    das_path: /JetMET1/Run2024H-MINIv6NANOv15-v2/NANOAOD
+  - name: Run2024I-MINIv6NANOv15-v2_JetMET0
+    n_events: 59259348
+    das_path: /JetMET0/Run2024I-MINIv6NANOv15-v2/NANOAOD
+  - name: Run2024I-MINIv6NANOv15-v1_JetMET1
+    n_events: 59255632
+    das_path: /JetMET1/Run2024I-MINIv6NANOv15-v1/NANOAOD
+  - name: Run2024I-MINIv6NANOv15_v2-v1_JetMET0
+    n_events: 116134795
+    das_path: /JetMET0/Run2024I-MINIv6NANOv15_v2-v1/NANOAOD
+  - name: Run2024I-MINIv6NANOv15_v2-v2_JetMET1
+    n_events: 116127561
+    das_path: /JetMET1/Run2024I-MINIv6NANOv15_v2-v2/NANOAOD
