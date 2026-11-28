@@ -43,7 +43,7 @@ def genWeightSum(columns):
     """
     if "genWeight" not in columns.fields:
         return None
-    gw = columns["genWeight"]
+    gw = ak.values_astype(columns["genWeight"], "float64")  # NanoAOD stores float32
     return GenWeightSum(
         GEN_WEIGHT_SUM_NAME,
         # Same sign convention as PosNegGenWeight: genWeight == 0 counts as -1.

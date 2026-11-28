@@ -1,4 +1,8 @@
 objects: &objects
+  # Nominal pileup weight (Weights.pileup_sf, era pileup_scale_factors,
+  # 2024C-I); not part of the normalization denominator.
+  - module_name: PileupSF
+
   # Nominal AK4 PUPPI jet calibration and Type-1 PUPPI MET (2026-11-27):
   # Summer24Prompt24_V5 JEC (data and FullSim) and FullSim JRV2 JER smearing
   # of the jets (NominalJetCalibration); Type-1 PUPPI MET recomputed from raw

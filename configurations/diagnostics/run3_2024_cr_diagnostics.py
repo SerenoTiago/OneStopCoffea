@@ -13,7 +13,7 @@ Pipelines (both run on every chunk of every data_JetMET_2024 sample):
   the cutflow after ``SelectOnColumns`` are therefore the production ones.
 * ``qcd_cr_ldp``: the 0L ``susy_full_validation`` pipeline of
   ``backgrounds_corrected.yaml`` with exactly three changes for data:
-  ``PosNegGenWeight`` removed (data have no genWeight); ``GoldenLumi`` added
+  ``GenWeight`` removed (data have no genWeight); ``GoldenLumi`` added
   as the first selection (as in 1LCR_data.yaml); ``htmiss_dphi`` replaced by
   ``htmiss_dphi_inverted`` (InvertedHTMissDeltaPhiSelection, the logical NOT
   of the production Delta-phi decision).  Same diagnostics inserted.
@@ -98,7 +98,7 @@ def zero_lepton_data_pipeline():
     """Production 0L pipeline adapted to data (no genWeight, golden JSON)."""
     data = loadTemplateYaml(PRODUCTION / "backgrounds_corrected.yaml")
     pipeline = flatten(data["analyzer"]["susy_full_validation"])
-    del pipeline[_index(pipeline, "PosNegGenWeight")]
+    del pipeline[_index(pipeline, "GenWeight")]
     noise = _index(pipeline, "NoiseFilter")
     pipeline.insert(noise, {"module_name": "GoldenLumi"})
     return pipeline

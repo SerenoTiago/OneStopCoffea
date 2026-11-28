@@ -55,7 +55,7 @@ def main():
     if f0 != f1:
         raise ValueError("0L and 1l MC normalized differently")
     report.append("Same samples on both sides: " + ", ".join(f"{k} {len(det0['members'][k])}" for k in MAIN)
-                  + f"; same normalization (mergeAndScale sign_genweight, luminosity factor {f0:.6f}); QCD, diboson, Znunu excluded")
+                  + f"; same normalization (mergeAndScale, stored mc_normalization, luminosity factor {f0:.6f}); QCD, diboson, Znunu excluded")
 
     rows, _ = search_bin_table()
     if [r["bin"] for r in rows] != list(range(1, N_BINS + 1)):

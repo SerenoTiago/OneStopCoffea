@@ -3,8 +3,8 @@
 #
 # Physics selection and histograms are copied verbatim from 1LCR.yaml (MC),
 # except:
-#   - PosNegGenWeight is removed (data has no genWeight; histograms are
-#     unweighted event counts);
+#   - GenWeight and PileupSF are not included (MC weights; data histograms
+#     are unweighted event counts);
 #   - GoldenLumi is added as the first selection step.  It applies the
 #     era golden_json (Cert_Collisions2024_378981_386951_Golden.json) and runs
 #     only on sample_type Data;

@@ -1,5 +1,4 @@
 Postprocessing:
-  luminosity_override: 137
 
   default_plot_config: &plot_config
     cms_text: Preliminary

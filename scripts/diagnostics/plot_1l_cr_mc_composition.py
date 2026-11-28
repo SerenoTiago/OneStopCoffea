@@ -9,9 +9,9 @@ the auxiliary *_with_other plots and quantified in the summary.
 Inputs are the 1LCR .result files of one production run, from all of its
 background_results*/ directories (the original output plus any osca patch
 rounds), merged by loadResults (which rejects overlapping chunks) and
-normalized with the analyzer's mergeAndScale (lumi * x_sec / sum of
-sign(genWeight) over the processed events, the sign_genweight convention
-stored in the results).  The
+normalized with the analyzer's mergeAndScale (lumi * x_sec / D, with D the
+generator-weight sum over the processed events of the mc_normalization
+convention stored in the results).  The
 stored histogram binning is used as is.  This is a developmental plotter: it
 performs no event processing.  Results with incomplete samples are written to
 a PRELIMINARY_INCOMPLETE_* directory and annotated on every plot.

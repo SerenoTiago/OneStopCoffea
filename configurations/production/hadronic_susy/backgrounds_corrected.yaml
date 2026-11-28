@@ -1,11 +1,14 @@
 # Fresh 0L background production with corrected MC normalization.
 # Identical to backgrounds.yaml (selection, objects, histograms) except:
-#   - every event collection sets mc_normalization: sign_genweight;
+#   - full generator weights: GenWeight event weight, mc_normalization: genweight;
 #   - single top is added, matching the 1L CR (1LCR.yaml) roster;
 #   - its own executor name, dashboard port and Condor log path.
 
 objects: &objects
-  - module_name: PosNegGenWeight
+  - module_name: GenWeight
+  # Nominal pileup weight (Weights.pileup_sf, era pileup_scale_factors,
+  # 2024C-I); not part of the normalization denominator.
+  - module_name: PileupSF
 
   # Nominal AK4 PUPPI jet calibration and Type-1 PUPPI MET (2026-11-27):
   # Summer24Prompt24_V5 JEC (data and FullSim) and FullSim JRV2 JER smearing
@@ -296,28 +299,28 @@ location_priorities: ["T2_US_Wisconsin", "T1_US_FNAL_Disk", "T2_BE_IIHE"]
 event_collections:
   - dataset: qcd*2024*
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: tt_hadronic*2024*
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: tt_semilep*2024
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: tt_dilep*2024*
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: diboson*2024*
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: wjets*2024*
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: zjets*2024*
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: single_top*2024*
     pipelines: [susy_full_validation]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
 
 # Pinned-size cluster (min = max) to avoid the adaptive-scaling churn
 # documented in docs/investigations/dask_exec_silent_data_loss_2026-10-15.md.

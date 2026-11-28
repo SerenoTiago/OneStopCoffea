@@ -1,6 +1,10 @@
 - name: '2024'
   energy: 13.6
-  lumi: 109.95
+  # Integrated luminosity used to normalize 2024 MC: 2024C-I golden JSON,
+  # normtag_PHYSICS (brilcalc 109.816 fb^-1), the coverage of the JetMET
+  # data defined for this era (data_JetMET_2024 has no 2024B).  Including
+  # 2024B would give 109.95.  Section values below are informational.
+  lumi: 109.82
   sections:
     B:
       lumi: 0.13
@@ -45,9 +49,12 @@
     tight: AK4PUPPI_Tight
     tight_lep_veto: AK4PUPPI_TightLeptonVeto
 
+  # Pileup weights for 2024C-I (matching lumi above), Summer24 MC (FullSim
+  # and FastSim share the Summer24 pileup profile).  Pinned release; added in
+  # 2026-04-15, byte-identical to latest/ (checked 2026-11-28).
   pileup_scale_factors:
-    file: /cvmfs/cms-griddata.cern.ch/cat/metadata/LUM/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15/latest/puWeights_BCDEFGHI.json.gz
-    name: Collisions24_BCDEFGHI_goldenJSON
+    file: /cvmfs/cms-griddata.cern.ch/cat/metadata/LUM/Run3-24CDEReprocessingFGHIPrompt-Summer24-NanoAODv15/2026-04-15/puWeights_CDEFGHI.json.gz
+    name: Collisions24_CDEFGHI_goldenJSON
 
   trigger_names:
     METMHT: PFMETNoMu120_PFMHTNoMu120_IDTight

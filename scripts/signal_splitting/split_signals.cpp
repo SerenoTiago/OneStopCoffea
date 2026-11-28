@@ -95,7 +95,7 @@ void processOneFile(const std::filesystem::path& infile, const std::filesystem::
         ROOT::RDF::RSnapshotOptions opts;
         opts.fLazy = false;
         opts.fAutoFlush = 1000;
-        opts.fCompressionLevel = 0;
+        opts.fCompressionLevel = 1;
         try {
             filtered.Snapshot("Events", final_name.string(), other_names, opts);
         } catch(const std::exception& e) {

@@ -101,7 +101,7 @@ def load(dirs, lumi, report):
             x = raw[d][s]
             fs = x["_provenance"].file_set
             total = sum(fi.nevents for fi in fs.files.values())
-            if x.metadata["sample_type"] != "MC" or x.metadata.get("mc_normalization") != "sign_genweight":
+            if x.metadata["sample_type"] != "MC" or x.metadata.get("mc_normalization") not in ("sign_genweight", "genweight"):
                 raise ValueError(f"{s}: normalization {x.metadata.get('mc_normalization')}")
             if x["_gen_weight_sum"].n_events != fs.chunked_events:
                 raise ValueError(f"{s}: gen-weight sum covers {x['_gen_weight_sum'].n_events} events, processed {fs.chunked_events}")
@@ -140,7 +140,7 @@ def load(dirs, lumi, report):
             v, w, _ = out[pipe][key]
             if not (np.allclose(v.sum(axis=1), base_v, rtol=1e-9, atol=1e-9) and np.allclose(w.sum(axis=1), base_w, rtol=1e-9, atol=1e-9)):
                 raise ValueError(f"{pipe}/{key}: projection over the variable (incl. flow) != SearchBinParity")
-    report.append("Normalization: mergeAndScale (lumi * xsec / sum sign(genWeight)) with luminosity_override; the TF is a ratio of "
+    report.append("Normalization: mergeAndScale (lumi * xsec / D, D = generator-weight sum of the stored mc_normalization) with luminosity_override; the TF is a ratio of "
                   "identically normalized yields and is luminosity independent. Every SearchBin x variable x parity histogram, "
                   "summed over the variable incl. flow, reproduces SearchBinParity (values and sumw2) in both pipelines.")
     return out, groups

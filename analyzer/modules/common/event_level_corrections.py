@@ -160,6 +160,24 @@ class PosNegGenWeight(AnalyzerModule):
 
 
 @define
+class GenWeight(AnalyzerModule):
+    """Use the full generator weight as event weight (mc_normalization: genweight)."""
+
+    should_run: MetadataExpr = field(factory=lambda: IsSampleType("MC"))
+    weight_name: str = "gen_weight"
+
+    def run(self, columns, params):
+        columns["Weights", self.weight_name] = columns["genWeight"]
+        return columns, []
+
+    def inputs(self, metadata):
+        return [Column("genWeight")]
+
+    def outputs(self, metadata):
+        return [Column(fields=("Weights", self.weight_name))]
+
+
+@define
 class GoldenLumi(AnalyzerModule):
     """
     Apply a golden JSON luminosity selection for data events.

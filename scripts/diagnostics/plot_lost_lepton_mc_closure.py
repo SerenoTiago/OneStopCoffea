@@ -285,7 +285,7 @@ def main():
         raise ValueError("0L and 1l MC normalized differently")
     report.append("Checks: LL = W+jets + ttbar + single top on both sides, identical sample lists ("
                   + ", ".join(f"{k} {len(det0['members'][k])}" for k in MAIN) + "); both normalized with mergeAndScale "
-                  f"(sign_genweight, lumi*xsec/sum sign(genWeight)) and the same luminosity factor {f0:.6f}; QCD, diboson, Znunu excluded.")
+                  f"(stored mc_normalization, lumi*xsec/D) and the same luminosity factor {f0:.6f}; QCD, diboson, Znunu excluded.")
 
     rows, categories = search_bin_table()
     x0, v0, e0 = ll(g0, SB)

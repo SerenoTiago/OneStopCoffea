@@ -5,11 +5,15 @@
 #     instead of the electron and muon vetoes;
 #   - mT(lepton, PuppiMET) < 100 GeV (Type-1 PUPPI MET since 2026-11-27);
 #   - no isolated-track veto (IsoTrackMaker runs only for the jet-ID exemption).
-# Histograms are filled with PosNegGenWeight (sign of genWeight), so every
-# event collection is normalized with mc_normalization: sign_genweight.
+# Histograms are filled with the full generator weight (GenWeight) and the
+# nominal pileup weight; every event collection is normalized with
+# mc_normalization: genweight, as in backgrounds_corrected.yaml.
 
 objects: &objects
-  - module_name: PosNegGenWeight
+  - module_name: GenWeight
+  # Nominal pileup weight (Weights.pileup_sf, era pileup_scale_factors,
+  # 2024C-I); not part of the normalization denominator.
+  - module_name: PileupSF
 
   # Nominal AK4 PUPPI jet calibration and Type-1 PUPPI MET (2026-11-27):
   # Summer24Prompt24_V5 JEC (data and FullSim) and FullSim JRV2 JER smearing
@@ -324,28 +328,28 @@ location_priorities: ["T2_US_Wisconsin", "T1_US_FNAL_Disk", "T2_BE_IIHE"]
 event_collections:
   - dataset: qcd*2024*
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: tt_hadronic*2024*
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: tt_semilep*2024
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: tt_dilep*2024*
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: diboson*2024*
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: wjets*2024*
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: zjets*2024*
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
   - dataset: single_top*2024*
     pipelines: [susy_1l_cr]
-    mc_normalization: sign_genweight
+    mc_normalization: genweight
 
 # Pinned-size cluster, as for the 0L backgrounds (see
 # docs/investigations/dask_exec_silent_data_loss_2026-10-15.md), with its own
