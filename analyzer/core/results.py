@@ -215,17 +215,14 @@ class ResultGroup(ResultBase):
                     raise ResultIntegrityError(
                         f"Cannot merge results for {self.name} with different {what} "
                         f"{values[0]!r} and {values[1]!r} (written with different dataset or era definitions).")
-            intersection = self["_provenance"].file_set.intersection(other["_provenance"].file_set)
-            if (
-                not intersection.empty
-            ):
-                raise ResultIntegrityError(f"Overlapping Provenance.\n{intersection}")
-            from analyzer.core.event_collection import rangeOverlaps
+            # Identical or partially overlapping entry ranges of one file
+            # (logical replicas are checked by analyzer.core.completeness).
+            from analyzer.utils.intervals import overlappingPairs
 
             mine = self["_provenance"].file_set.files
             theirs = other["_provenance"].file_set.files
             for fname in set(mine) & set(theirs):
-                overlaps = rangeOverlaps(mine[fname].chunks, theirs[fname].chunks)
+                overlaps = overlappingPairs([*(mine[fname].chunks or ()), *(theirs[fname].chunks or ())])
                 if overlaps:
                     raise ResultIntegrityError(
                         f"Overlapping provenance for {self.name}, file {fname}: "
@@ -842,13 +839,14 @@ def mergeAndScale(
     scaled by ``n_events / processed`` (an extrapolation), incomplete MC
     normalized with the processed-subset denominator.  ``strict`` raises
     ``CompletenessError`` before anything is scaled unless every consumed and
-    expected sample is complete; ``diagnostic`` never scales data, applies the
-    policy's ``mc_policy`` to incomplete MC and labels every merged dataset
-    with its completeness (``metadata["completeness"]``), but still refuses
-    duplicate / overlapping / out-of-range provenance and contradictory
-    metadata.  ``evaluation`` is
-    a precomputed ``CompletenessReport`` (e.g. over all postprocessing input
-    files); otherwise it is evaluated here from the results' provenance.
+    expected sample is complete.  ``diagnostic`` keeps the observed data
+    counts, normalizes incomplete MC over its processed subset (an
+    extrapolation), warns about every incomplete sample and labels the merged
+    samples and datasets with their completeness (``metadata["completeness"]``);
+    it still refuses duplicate / overlapping / out-of-range provenance and
+    contradictory metadata.  ``evaluation`` is a precomputed
+    ``CompletenessReport`` (e.g. over all postprocessing input files); it must
+    cover every consumed sample.  Otherwise it is evaluated here.
     """
     from analyzer.core.completeness import CompletenessPolicy
 
@@ -857,21 +855,15 @@ def mergeAndScale(
         raise ValueError("luminosity_override must be positive")
 
     dropped = droppedSamples(results, drop_sample_pattern)
-    if policy.mode != "legacy" and evaluation is None:
-        evaluation = policy.evaluateResults(results, exclude=dropped)
-    if policy.mode == "diagnostic":
-        evaluation.raiseIfInvalid("mergeAndScale inputs")
-    if policy.mode == "strict":
-        consumed = [
-            (d.name, s) for d, _ in globWithMeta(results, ["*"]) for s in d if (d.name, s) not in dropped
-        ]
-        bad = [k for k in consumed if not (evaluation.get(*k) and evaluation.get(*k).complete)]
-        if bad or not evaluation.complete:
-            evaluation.raiseIfIncomplete("mergeAndScale inputs")
+    if policy.mode != "legacy":
+        if evaluation is None:
+            evaluation = policy.evaluateResults(results, exclude=dropped)
+        consumed = [(d.name, s) for d, _ in globWithMeta(results, ["*"]) for s in d if (d.name, s) not in dropped]
+        policy.check(evaluation, consumed, "mergeAndScale inputs")
 
     for dataset, meta in globWithMeta(results, ["*"]):
         total = None
-        sample_status = {}
+        incomplete = []
         for s in dataset:
             if (dataset.name, s) in dropped:
                 logger.info(f"Dropping sample {dataset.name}--{s}")
@@ -880,9 +872,15 @@ def mergeAndScale(
             s_meta = sample_data.metadata
             provenance = sample_data["_provenance"]
             processed_events = provenance.chunked_events
-            status = evaluation.get(dataset.name, s) if evaluation is not None else None
-            complete = bool(status is not None and status.complete)
             sample_name = f"{dataset.name}--{s}"
+            status = evaluation.get(dataset.name, s) if evaluation is not None else None
+            if status is not None and not status.complete:
+                incomplete.append(s)
+                logger.warning(
+                    f"DIAGNOSTIC: sample {sample_name} is {status.status} ({processed_events} of "
+                    f"{status.expected_events} events): "
+                    + ("MC normalized over its processed subset (extrapolated)" if s_meta["sample_type"] == "MC"
+                       else "observed counts kept (not extrapolated)"))
             if s_meta["sample_type"] == "MC":
                 source_lumi = s_meta["era"]["lumi"]
                 lumi = (
@@ -891,52 +889,33 @@ def mergeAndScale(
                     else source_lumi
                 )
                 xs = s_meta["x_sec"]
-                mc_policy = policy.mc_policy if (policy.mode == "diagnostic" and not complete) else None
-                if mc_policy == "unnormalized":
-                    denominator = None
-                elif mc_policy == "full_sample_denominator":
-                    mode = s_meta.get("mc_normalization", MCNormalization.unit.value)
-                    if mode != MCNormalization.unit.value:
-                        raise ResultIntegrityError(
-                            f"Sample {sample_name}: full-sample normalization needs the "
-                            f"full-sample generator-weight sum ({mode}), which an incomplete "
-                            "result does not have; use subset_extrapolated or unnormalized."
-                        )
-                    denominator = s_meta["n_events"]
-                else:
-                    denominator = mcNormalization(sample_data, processed_events)
-                if denominator is not None:
-                    if not denominator or denominator <= 0:
-                        raise ResultIntegrityError(
-                            f"Sample {sample_name}: invalid normalization denominator {denominator} "
-                            f"({processed_events} processed events)."
-                        )
-                    sample_data.iscale(lumi * xs / denominator)
+                denominator = mcNormalization(sample_data, processed_events)
+                if not denominator or denominator <= 0:
+                    raise ResultIntegrityError(
+                        f"Sample {sample_name}: invalid normalization denominator {denominator} "
+                        f"({processed_events} processed events)."
+                    )
+                sample_data.iscale(lumi * xs / denominator)
                 if luminosity_override is not None:
                     s_meta["era"].setdefault("source_lumi", source_lumi)
                     s_meta["era"]["lumi"] = luminosity_override
-            elif s_meta["sample_type"] == "Data":
-                if policy.mode == "legacy":
-                    expected_nevents = s_meta["n_events"]
-                    if not processed_events:
-                        raise ResultIntegrityError(f"Sample {sample_name}: no processed events.")
-                    factor = expected_nevents / processed_events
-                    if factor != 1:
-                        logger.warning(
-                            f"Data sample {sample_name} is incomplete ({processed_events} of "
-                            f"{expected_nevents} events): legacy policy extrapolates it by "
-                            f"{factor:.6g}. Use a strict or diagnostic completeness policy."
-                        )
-                    sample_data.iscale(factor)
-                # strict / diagnostic: observed counts, never extrapolated
-            if policy.mode != "legacy":
-                sample_status[s] = dict(
-                    status=status.status if status is not None else "unknown",
-                    processed_events=processed_events,
-                    expected_events=status.expected_events if status is not None else s_meta.get("n_events"),
-                    issues=list(status.issues) if status is not None else [],
-                )
-                sample_data._metadata["completeness"] = sample_status[s]
+            elif s_meta["sample_type"] == "Data" and policy.mode == "legacy":
+                expected_nevents = s_meta["n_events"]
+                if not processed_events:
+                    raise ResultIntegrityError(f"Sample {sample_name}: no processed events.")
+                factor = expected_nevents / processed_events
+                if factor != 1:
+                    logger.warning(
+                        f"Data sample {sample_name} is incomplete ({processed_events} of "
+                        f"{expected_nevents} events): legacy policy extrapolates it by "
+                        f"{factor:.6g}. Use a strict or diagnostic completeness policy."
+                    )
+                sample_data.iscale(factor)
+            # strict / diagnostic data: observed counts, never extrapolated
+            if status is not None:
+                sample_data._metadata["completeness"] = dict(
+                    status=status.status, processed_events=processed_events,
+                    expected_events=status.expected_events)
             if total is None:
                 total = sample_data
             else:
@@ -947,11 +926,8 @@ def mergeAndScale(
         total._metadata = merged_metadata
         if policy.mode != "legacy":
             total._metadata["completeness"] = dict(
-                policy=policy.mode,
-                mc_policy=policy.mc_policy,
-                status="complete" if all(v["status"] == "complete" for v in sample_status.values()) else "incomplete",
-                samples=sample_status,
-            )
+                policy=policy.mode, status="incomplete" if incomplete else "complete",
+                incomplete_samples=incomplete)
         results.addResult(total)
     return results
 

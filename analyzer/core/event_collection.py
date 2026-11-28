@@ -266,23 +266,6 @@ class FileListCollection(SourceDescription):
         )
 
 
-def rangeOverlaps(a, b):
-    """Pairs ``(ra, rb)`` of half-open entry ranges from ``a`` and ``b`` that
-    overlap (an identical range is an overlap)."""
-    a, b = sorted(a or ()), sorted(b or ())
-    out = []
-    j0 = 0
-    for ra in a:
-        while j0 < len(b) and b[j0][1] <= ra[0]:
-            j0 += 1
-        j = j0
-        while j < len(b) and b[j][0] < ra[1]:
-            if b[j][1] > ra[0]:
-                out.append((tuple(ra), tuple(b[j])))
-            j += 1
-    return out
-
-
 def chunkN(nevents, chunk_size):
     nchunks = max(round(nevents / chunk_size), 1)
     chunk_size = math.ceil(nevents / nchunks)
@@ -386,12 +369,9 @@ class FileSet:
     def __isub__(self, other):
         common_files = set(self.files).intersection(other.files)
         for fname in common_files:
-            if (self.files[fname] is None) != (other.files[fname] is None):
-                raise RuntimeError(f"Cannot subtract file {fname}: present on one side only")
-            if self.files[fname] is None and other.files[fname] is None:
-                del self.files[fname]
-                continue
-
+            if (self.files[fname].chunks is None) != (other.files[fname].chunks is None):
+                # "whole file" minus explicit ranges (or vice versa) is undefined here
+                raise RuntimeError(f"Cannot subtract chunked and unchunked entries of file {fname}")
             steps_self = set(self.files[fname].chunks or ())
             steps_other = set(other.files[fname].chunks or ())
             steps_new = steps_self - steps_other

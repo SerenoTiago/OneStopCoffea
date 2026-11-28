@@ -112,6 +112,14 @@ def load_corrections(path, md5=None):
     return _CACHE[key]
 
 
+def load_smear(p):
+    """The JERSmear set of ``jet_corrections`` ``p``; its checksum pin
+    (``smear_md5``) is mandatory."""
+    if not p.get("smear_md5"):
+        raise RuntimeError("jet_corrections.smear_md5 (pinned JERSmear checksum) is not configured")
+    return load_corrections(p["files"]["smear"], p["smear_md5"])
+
+
 def jec_keys(metadata, is_data, jet_type="AK4"):
     p = metadata["era"]["jet_corrections"]
     tag = f"{p['jec']['campaign']}_{p['jec']['version']}_{'DATA' if is_data else 'MC'}"
@@ -351,7 +359,7 @@ class NominalJetCalibration(AnalyzerModule):
             gen_pt = np.where(has, gpt_all[flat_idx], -1.0) if len(gpt_all) else np.full(n, -1.0)
             event = per_jet(event_evt, np.uint64)
             raw = jer_factors(
-                load_corrections(p["files"]["smear"], p.get("smear_md5"))["JERSmear"],
+                load_smear(p)["JERSmear"],
                 np.where(valid, pt_jec, 1.0), np.where(valid, eta, 0.0), gen_pt, rho,
                 event, np.where(valid, res, 0.0), np.where(valid, sf, 1.0),
             )
@@ -389,44 +397,7 @@ class NominalJetCalibration(AnalyzerModule):
             p = metadata["era"]["jet_corrections"]
             load_corrections(p["files"][self.jet_type])
             if not _is_data(metadata):
-                load_corrections(p["files"]["smear"], p.get("smear_md5"))
-
-    def preflight(self, metadata):
-        """Payloads, keys, signatures, the pinned smearing checksum and a
-        representative MC evaluation; nothing for disabled / FastSim
-        configurations, no JER payloads for data."""
-        if not self._active(metadata):
-            return
-        is_data = _is_data(metadata)
-        p = metadata["era"]["jet_corrections"]
-        cset = load_corrections(p["files"][self.jet_type])
-        keys = jec_keys(metadata, is_data, self.jet_type)
-        checkJecPayload(cset, keys, is_data)
-        if is_data:
-            return
-        if not p.get("smear_md5"):
-            raise RuntimeError("jet_corrections.smear_md5 (pinned JERSmear checksum) is not configured")
-        smear = load_corrections(p["files"]["smear"], p["smear_md5"])["JERSmear"]
-        checkInputs(smear, ("JetPt", "JetEta", "GenPt", "Rho", "EventID", "JER", "JERSF"))
-        for k, names in ((keys["res"], ("JetEta", "JetPt", "Rho")), (keys["sf"], ("JetEta", "JetPt"))):
-            checkInputs(cset[k], names)
-        v = dict(JetA=0.5, JetEta=0.5, JetPt=30.0, Rho=20.0, JetPhi=0.3)
-        values = [
-            float(_evaluate(cset.compound[keys["compound"]], {k: np.array([x]) for k, x in v.items()})[0]),
-            float(_evaluate(cset[keys["res"]], {k: np.array([x]) for k, x in v.items()})[0]),
-            float(_evaluate(cset[keys["sf"]], {k: np.array([x]) for k, x in v.items()})[0]),
-            float(jer_factors(smear, np.array([30.0]), np.array([0.5]), np.array([-1.0]), np.array([20.0]),
-                              np.array([1], np.uint64), np.array([0.15]), np.array([1.1]))[0]),
-        ]
-        if not all(np.isfinite(values)):
-            raise RuntimeError(f"non-finite representative JEC/JER evaluation {values}")
-
-    def preflightSchema(self, metadata, fields):
-        required = {"Jet": ("pt", "mass", "eta", "phi", "area", "rawFactor")}
-        if not _is_data(metadata):
-            required["GenJet"] = ("pt", "eta", "phi")
-        return fastsimSchemaProblems("NominalJetCalibration", self.enabled, self.fastsim, metadata, fields,
-                                     required)
+                load_smear(p)
 
     def inputs(self, metadata):
         if not self._active(metadata):
@@ -442,58 +413,6 @@ class NominalJetCalibration(AnalyzerModule):
         if not self._active(metadata):
             return [self.output_col]
         return [self.output_col, self.met_col]
-
-
-def checkInputs(corr, names):
-    got = tuple(i.name for i in corr.inputs)
-    if sorted(got) != sorted(names):
-        raise RuntimeError(f"correction {corr.name} has inputs {got}, expected {tuple(names)}")
-
-
-def checkJecPayload(cset, keys, is_data):
-    """Required compound and L1 keys with their input signatures."""
-    if keys["compound"] not in cset.compound:
-        raise KeyError(f"compound correction {keys['compound']} not in the JEC payload")
-    if keys["L1"] not in cset:
-        raise KeyError(f"correction {keys['L1']} not in the JEC payload")
-    expected = ("JetA", "JetEta", "JetPt", "Rho", "JetPhi") + (("run",) if is_data else ())
-    checkInputs(cset.compound[keys["compound"]], expected)
-    if not is_data:
-        for k in ("res", "sf"):
-            if keys[k] not in cset:
-                raise KeyError(f"correction {keys[k]} not in the JER payload")
-
-
-def missingFields(name, fields, required):
-    """``required``: {collection: (fields...)}."""
-    out = []
-    for coll, names in required.items():
-        have = fields.get(coll)
-        if have is None:
-            out.append(f"{name}: collection {coll} not in the input")
-            continue
-        miss = [n for n in names if n not in have]
-        if miss:
-            out.append(f"{name}: {coll} lacks {miss}")
-    return out
-
-
-def fastsimSchemaProblems(name, enabled, fastsim, metadata, fields, required=None):
-    """The runtime FastSim cross-check (Jet_pt_unrefined) on a representative
-    input, before processing, plus the fields an active FullSim
-    configuration reads (``required``)."""
-    if not enabled:
-        return []
-    if required and not fastsim:
-        problems = missingFields(name, fields, required)
-        if problems:
-            return problems
-    refined = "pt_unrefined" in fields.get("Jet", set())
-    if fastsim and (_is_data(metadata) or not refined):
-        return [f"{name}: fastsim=True but the input is data or has no Jet_pt_unrefined"]
-    if not fastsim and refined:
-        return [f"{name}: Jet_pt_unrefined (FastSim NN refinement) present but fastsim=False"]
-    return []
 
 
 # Stored-MET fields moved aside when the jets are recalibrated.

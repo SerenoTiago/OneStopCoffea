@@ -237,7 +237,7 @@ def test_complete_yields_identical_in_legacy_strict_and_diagnostic(tmp_path):
     legacy = _hists(mergeAndScale(loadResults(paths)))
     strict = _hists(mergeAndScale(loadResults(paths), completeness=_strict(cfg)))
     diag = _hists(mergeAndScale(loadResults(paths), completeness=CompletenessPolicy(
-        mode="diagnostic", mc_policy="subset_extrapolated", analysis_configs=[str(cfg)])))
+        mode="diagnostic", analysis_configs=[str(cfg)])))
     for ds in legacy:
         for other in (strict, diag):
             assert np.array_equal(legacy[ds].values(flow=True), other[ds].values(flow=True))
@@ -270,43 +270,26 @@ def test_data_policies_for_incomplete_data(tmp_path):
            tmp_path / "main" / "data.result")  # 40 of 50
     legacy = mergeAndScale(loadResults(paths))["data"]["pipelines"]["p"]["h"].histogram.values()[:3]
     assert np.allclose(legacy, np.array([5, 6, 7]) * 50 / 40)  # legacy: extrapolated
-    diag = mergeAndScale(loadResults(paths), completeness=CompletenessPolicy(
-        mode="diagnostic", mc_policy="unnormalized", analysis_configs=[str(cfg)]))
+    diag = mergeAndScale(loadResults(paths), completeness=_diag(cfg))
     assert np.array_equal(diag["data"]["pipelines"]["p"]["h"].histogram.values()[:3], [5, 6, 7])  # observed
     c = diag["data"].metadata["completeness"]
-    assert c["status"] == "incomplete" and c["policy"] == "diagnostic" and c["samples"]["s"]["status"] == "incomplete"
+    assert c == dict(policy="diagnostic", status="incomplete", incomplete_samples=["s"])
 
 
-def test_incomplete_mc_policies(tmp_path):
+def test_incomplete_mc_diagnostic_uses_processed_subset(tmp_path, caplog):
     cfg = _config(tmp_path)
     paths = _complete_set(tmp_path)
     # LO: 30 of 50 events processed ; NLO: sign-genweight sum 24 over 30 processed events
     _write(_sample("mc_lo", "MC", {F_MC[0]: _full(F_MC[0])}, x_sec=2.0), tmp_path / "main" / "mc_lo.result")
     _write(_sample("mc_nlo", "MC", {F_MC[0]: _full(F_MC[0])}, norm="sign_genweight", gen=(24.0, 70.0, 30), x_sec=3.0),
            tmp_path / "main" / "mc_nlo.result")
-
-    def run(policy):
-        r = mergeAndScale(loadResults(paths), completeness=CompletenessPolicy(
-            mode="diagnostic", mc_policy=policy, analysis_configs=[str(cfg)]))
-        return {ds: r[ds]["pipelines"]["p"]["h"].histogram.values()[:3] for ds in ("mc_lo", "mc_nlo")}
-
-    sub = run("subset_extrapolated")
-    assert np.allclose(sub["mc_lo"], np.array([1, 2, 3]) * LUMI * 2.0 / 30)
+    with caplog.at_level("WARNING"):
+        r = mergeAndScale(loadResults(paths), completeness=_diag(cfg))
+    sub = {ds: r[ds]["pipelines"]["p"]["h"].histogram.values()[:3] for ds in ("mc_lo", "mc_nlo")}
+    assert np.allclose(sub["mc_lo"], np.array([1, 2, 3]) * LUMI * 2.0 / 30)  # extrapolated subset
     assert np.allclose(sub["mc_nlo"], np.array([1, 2, 3]) * LUMI * 3.0 / 24.0)
-    un = run("unnormalized")
-    assert np.array_equal(un["mc_lo"], [1, 2, 3]) and np.array_equal(un["mc_nlo"], [1, 2, 3])
-    # full-sample denominator: defined for unit normalization only
-    with pytest.raises(ResultIntegrityError, match="full-sample generator-weight sum"):
-        run("full_sample_denominator")
-    _write(_sample("mc_nlo", "MC", {f: _full(f) for f in F_MC}, norm="sign_genweight", gen=(40.0, 123.0, 50), x_sec=3.0),
-           tmp_path / "main" / "mc_nlo.result")
-    full = run("full_sample_denominator")
-    assert np.allclose(full["mc_lo"], np.array([1, 2, 3]) * LUMI * 2.0 / 50)  # subset under full-sample normalization
-    assert np.allclose(full["mc_nlo"], np.array([1, 2, 3]) * LUMI * 3.0 / 40.0)  # complete: unchanged
-    with pytest.raises(ValueError, match="explicit mc_policy"):
-        CompletenessPolicy(mode="diagnostic")
-    with pytest.raises(ValueError):
-        CompletenessPolicy(mode="strict", mc_policy="unnormalized")
+    assert "DIAGNOSTIC: sample mc_lo--s is incomplete" in caplog.text and "extrapolated" in caplog.text
+    assert r["mc_lo"].metadata["completeness"]["incomplete_samples"] == ["s"]
 
 
 def test_invalid_denominators(tmp_path):
@@ -380,7 +363,7 @@ def test_postprocess_strict_rejects_incomplete_before_processing(tmp_path, monke
     _complete_set(tmp_path)  # restore complete inputs
     pp.runPostprocessors("unused.yaml", paths)
     assert ran == [["data", "mc_lo", "mc_nlo"]]
-    Post.completeness = CompletenessPolicy(mode="diagnostic", mc_policy="unnormalized", analysis_configs=[str(cfg)])
+    Post.completeness = _diag(cfg)
     _write(_sample("data", "Data", {F_DATA[0]: _full(F_DATA[0])}), tmp_path / "main" / "data.result")
     pp.runPostprocessors("unused.yaml", paths)  # explicitly permissive diagnostics remain usable
     assert len(ran) == 2
@@ -398,8 +381,8 @@ def test_postprocessor_config_parses_completeness_block(tmp_path):
     q.write_text("Postprocessing:\n  processors: []\n")
     assert loadPostprocessor(str(q)).completeness is None
     bad = tmp_path / "bad.yaml"
-    bad.write_text("Postprocessing:\n  completeness:\n    mode: diagnostic\n  processors: []\n")
-    with pytest.raises(ValueError, match=r"completeness"):  # diagnostic without an explicit mc_policy
+    bad.write_text("Postprocessing:\n  completeness:\n    mode: lenient\n  processors: []\n")
+    with pytest.raises(ValueError, match=r"completeness"):  # unknown mode
         loadPostprocessor(str(bad))
 
 
@@ -418,14 +401,13 @@ def test_datacard_configs_require_strict_completeness():
     assert block["require"] == ["2stop_1200_2024_splitLSP/signal_T2tt_1200_100", "tt_semileptonic_2024", "wjets_2024"]
     diag = yaml.safe_load(m.yaml_for_signal(signal={"mstop": 1200, "mlsp": 100}, output_dir=Path("/x"), channel="c",
                                             backgrounds=["b"], completeness_configs=["a.yaml"],
-                                            diagnostic_mc_policy="unnormalized"))["Postprocessing"]["completeness"]
-    assert diag["mode"] == "diagnostic" and diag["mc_policy"] == "unnormalized"
+                                            diagnostic=True))["Postprocessing"]["completeness"]
+    assert diag["mode"] == "diagnostic" and "mc_policy" not in diag
 
 
 # ------------------------------------------------- diagnostic integrity
 def _diag(cfg=None):
-    return CompletenessPolicy(mode="diagnostic", mc_policy="unnormalized",
-                              analysis_configs=[str(cfg)] if cfg else [])
+    return CompletenessPolicy(mode="diagnostic", analysis_configs=[str(cfg)] if cfg else [])
 
 
 def test_diagnostic_allows_incomplete_and_limited_but_not_corrupted(tmp_path):
@@ -520,3 +502,49 @@ def test_datacard_inputs_from_several_directories(tmp_path):
         assert m.parse_args().results_dirs == [main]
     finally:
         sys.argv = old
+
+
+# --------------------------------------------------------- review fixes
+def test_evaluator_paths_like_loadResults(tmp_path, monkeypatch):
+    """Globs are expanded and a path given twice is read once (like
+    loadResults); a distinct copy of a result is still an overlap."""
+    import shutil
+
+    cfg = _config(tmp_path)
+    paths = _complete_set(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert _strict(cfg).evaluatePaths(["main/*.result"]).complete
+    assert _strict(cfg).evaluatePaths(paths + [paths[0]]).complete
+    shutil.copy(paths[0], tmp_path / "copy.result")
+    assert not _strict(cfg).evaluatePaths(paths + [str(tmp_path / "copy.result")]).complete
+
+
+def test_precomputed_evaluation_must_cover_consumed_samples(tmp_path):
+    cfg = _config(tmp_path)
+    paths = _complete_set(tmp_path)
+    data_only = [p for p in paths if p.endswith("data.result")]
+    partial = _strict(cfg, require=["data"]).evaluatePaths(data_only)  # complete, but only "data"
+    assert partial.complete
+    for policy in (_strict(cfg), CompletenessPolicy(mode="diagnostic", analysis_configs=[str(cfg)])):
+        with pytest.raises(CompletenessError, match="not covered"):
+            mergeAndScale(loadResults(paths), completeness=policy, evaluation=partial)
+
+
+def _datacard_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "mksd", Path(__file__).parents[2] / "scripts/combine/make_split_signal_datacards.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_datacard_options_cannot_omit_required_backgrounds(tmp_path, monkeypatch):
+    m = _datacard_script()
+    (tmp_path / "res").mkdir()
+    monkeypatch.setattr("sys.argv", ["mksd", str(tmp_path / "res"), "--allow-missing-backgrounds"])
+    assert m.main() == 2  # strict datacards: the flag is refused before anything is generated
+    # default expected-input configurations do not depend on the working directory
+    monkeypatch.chdir(tmp_path)
+    assert all(Path(c).is_absolute() and Path(c).exists() for c in m.DEFAULT_COMPLETENESS_CONFIGS)

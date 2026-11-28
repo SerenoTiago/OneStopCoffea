@@ -123,21 +123,6 @@ class BaseAnalyzerModule(abc.ABC):
     def preloadForMeta(self, metadata: dict):
         pass
 
-    def preflight(self, metadata: dict):
-        """Validate the external resources this module needs for
-        ``metadata`` before processing (``osca run --preflight``; also run on
-        a worker by ``--canary``).  Raise on any problem.  Default:
-        ``preloadForMeta``.  Modules override it to add checksum, key and
-        signature checks with their own loaders; resources of inactive
-        configurations must not be required."""
-        self.preloadForMeta(metadata)
-
-    def preflightSchema(self, metadata: dict, fields: dict) -> list[str]:
-        """Schema problems of a representative input beyond the declared
-        inputs (checked by the framework).  ``fields``: NanoEvents top-level
-        field -> set of sub-fields (empty set for scalars)."""
-        return []
-
     def getFromCache(self, key):
         return self._cache[key]
 

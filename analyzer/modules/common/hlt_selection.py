@@ -37,17 +37,6 @@ class SimpleHLT(AnalyzerModule):
         addSelection(columns, self.selection_name, pass_trigger)
         return columns, []
 
-    def preflightSchema(self, metadata, fields):
-        names = metadata["era"].get("trigger_names", {})
-        problems = []
-        for t in self.triggers:
-            path = names.get(t)
-            if path is None:
-                problems.append(f"SimpleHLT: trigger {t!r} not defined in era trigger_names")
-            elif path not in fields.get("HLT", ()):
-                problems.append(f"SimpleHLT: HLT_{path} not in the input")
-        return problems
-
     def inputs(self, metadata):
         return [Column(("HLT"))]
 

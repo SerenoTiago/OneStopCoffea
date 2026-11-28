@@ -44,11 +44,12 @@ class CountEvents(AnalyzerModule):
 
 @define
 class NeedsColumn(AnalyzerModule):
-    """Declares ``column`` as an input (preflight schema tests)."""
+    """Declares and reads ``column`` (smoke-chunk schema tests)."""
 
     column: str = "event"
 
     def run(self, columns, params):
+        columns[Column(self.column)]
         return columns, []
 
     def inputs(self, metadata):

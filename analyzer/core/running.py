@@ -133,11 +133,71 @@ def getTasksExplicit(
 
 
 SUMMARY_NAME = "run_summary.json"
+SMOKE_EVENTS = 200  # entries per representative smoke chunk
+SMOKE_CANDIDATES = 3  # representative files tried per task group
+
+
+def smokeGroups(tasks):
+    """Tasks grouped by what selects modules, payloads and input schema:
+    pipelines, sample type, era and NanoAOD version."""
+    groups = {}
+    for task in tasks:
+        meta = task.metadata
+        st = meta.get("sample_type")
+        key = (tuple(sorted(task.pipelines)), str(getattr(st, "value", st)), (meta.get("era") or {}).get("name"),
+               (meta.get("other_data") or {}).get("nanoversion"))
+        groups.setdefault(key, []).append(task)
+    return groups
+
+
+def runSmokeChunks(executor, analyzer, tasks, report, retries=0):
+    """Before the bulk run: one small chunk of a representative file per task
+    group through the executor's ordinary runtime path, on its workers
+    (``Executor.runSmoke``), so the modules load and checksum-check their
+    correction payloads and run their runtime checks on real input.  The
+    results are discarded; failures are recorded as ``smoke`` failures (the
+    caller then processes nothing).  If a candidate cannot be opened, or
+    fails other than deterministically, the next one is tried; the intended
+    production inputs are never changed.  This is representative
+    execution: it does not prove that every file has the same schema or that
+    every conditional code path works."""
+    import copy
+
+    from analyzer.core.run_report import ProcessingFailure, RunReport
+
+    report.smoke = []
+    for key, group in smokeGroups(tasks).items():
+        candidates = [(t, p) for t in group for p in t.file_set.files][:SMOKE_CANDIDATES]
+        for task, path in candidates:
+            info = copy.deepcopy(task.file_set.files[path])
+            info.chunks = None  # whole-file chunking at the smoke size (also for patch tasks)
+            smoke_task = copy.copy(task)
+            smoke_task.file_set = type(task.file_set)(files={path: info})
+            scratch = RunReport()
+            scratch.registerTasks([smoke_task])
+            produced = list(executor.runSmoke(analyzer, [smoke_task], SMOKE_EVENTS, scratch, retries))
+            failures = scratch.failures or ([] if produced else [ProcessingFailure(
+                stage="smoke", exception_type="NoResult", message="the smoke chunk produced no result",
+                output_name=task.output_name, file_path=path)])
+            report.smoke.append(dict(group=[str(x) for x in key], file=path, ok=not failures,
+                                     errors=[f.describe() for f in failures]))
+            if not failures:
+                break
+            # a file that cannot be opened (preparation) or a non-deterministic
+            # failure: try another candidate; anything else stops here
+            if any(f.classification == "deterministic" and f.stage != "preparation" for f in failures) \
+                    or (task, path) == candidates[-1]:
+                for f in failures:
+                    f.stage = "smoke"
+                    report.recordFailure(f)
+                break
+            logger.warning(f"Smoke chunk of {path} failed ({failures[0].describe()}); trying another file")
+    return not report.failures
 
 
 def runTasks(
     analyzer, tasks, executor, output, max_sample_events=None, strict=False, summary_path=None,
-    preflight=None, retry=None, fail_fast=None, analysis=None, provenance=None,
+    smoke=False, retries=0, provenance=None,
 ):
     """Run ``tasks`` and write their results and a run summary.
 
@@ -148,27 +208,18 @@ def runTasks(
     ``summary_path`` (default ``<output>/run_summary.json``, a new name if
     that exists) even if the executor raises.
 
-    F3 options: ``preflight`` (``analyzer.core.preflight.PreflightOptions``):
-    submit-side resource, lint and input-schema checks before the executor
-    starts, and with ``canary`` a small chunk per task group on the workers
-    (result discarded) before the bulk submission; any preflight failure
-    stops the run before processing.  ``retry``
-    (``analyzer.core.retry.RetryPolicy``): bounded retries of transient
-    failures per chunk / file.  ``fail_fast``: stop after this many
-    deterministic failures with one signature (unstarted work stays
-    missing).  An expected-input snapshot (``analyzer.core.snapshot``) is
-    written next to the summary.
+    ``smoke``: first run ``runSmokeChunks``; a failed smoke chunk stops the
+    run before any bulk processing.  ``retries``: bounded retries of
+    transient failures per chunk / file.  A full (unlimited, non-patch) run
+    also writes an expected-input snapshot (``analyzer.core.snapshot``).
     """
     from analyzer.core.run_report import ProcessingFailure, RunReport
-    from analyzer.core.snapshot import productionProvenance, writeSnapshot
+    from analyzer.core.snapshot import writeSnapshot
 
-    report = RunReport(strict=strict, max_sample_events=max_sample_events, fail_fast=fail_fast)
+    report = RunReport(strict=strict, max_sample_events=max_sample_events)
     report.registerTasks(tasks)
-    if provenance is None:
-        provenance = productionProvenance(executor_name=type(executor).__name__)
-    provenance = {**provenance, "strict": strict, "max_sample_events": max_sample_events,
-                  "retry": None if retry is None else dict(max_retries=retry.max_retries, delay=retry.delay),
-                  "preflight": None if preflight is None else dict(schema=preflight.schema, canary=preflight.canary)}
+    output = Path(output)
+    summary_path = Path(summary_path) if summary_path else getUniqueFilename(output / SUMMARY_NAME)
 
     def finish():
         report.writeSummary(summary_path)
@@ -176,8 +227,6 @@ def runTasks(
             writeSnapshot(report, output, provenance)
         except Exception as e:  # noqa: BLE001 - the summary is already written
             logger.error(f"Could not write the expected-input snapshot: {type(e).__name__}: {e}")
-    output = Path(output)
-    summary_path = Path(summary_path) if summary_path else getUniqueFilename(output / SUMMARY_NAME)
 
     needed_resources = set()
     for task in tasks:
@@ -186,26 +235,14 @@ def runTasks(
 
     saver = Saver(output)
     try:
-        if preflight is not None:
-            from analyzer.core.preflight import runSubmitPreflight
-
-            representatives = runSubmitPreflight(analysis, analyzer, tasks, report, preflight)
-            if report.failures:
-                logger.error(f"Preflight failed ({len(report.failures)} problem(s)); nothing processed.")
-                finish()
-                return report
         executor.setup(needed_resources)
-        if preflight is not None and preflight.canary:
-            from analyzer.core.preflight import runCanaries
-
-            runCanaries(executor, analyzer, representatives, report, preflight, retry)
-            if report.failures:
-                logger.error("Worker canary failed; nothing processed.")
-                finish()
-                return report
+        if smoke and not runSmokeChunks(executor, analyzer, tasks, report, retries):
+            logger.error(f"Smoke chunk failed ({len(report.failures)} failure(s)); nothing processed.")
+            finish()
+            return report
         run_kwargs = dict(max_sample_events=max_sample_events, report=report)
-        if retry is not None:  # executors without retry support keep working
-            run_kwargs["retry"] = retry
+        if retries:  # executors without retry support keep working
+            run_kwargs["retries"] = retries
         for result in executor.run(analyzer, tasks, **run_kwargs):
             try:
                 path = saver(result.output_name, result.result)
@@ -213,10 +250,6 @@ def runTasks(
                 report.recordWriteFailure(result.output_name, result.result, e)
                 continue
             report.recordWritten(result.output_name, result.result, path)
-        if report.abortRequested:
-            report.recordFailure(ProcessingFailure(
-                stage="executor", exception_type="FailFastAbort", message=report.abort_reason,
-                classification="deterministic"))
     except BaseException as e:
         report.recordFailure(ProcessingFailure.fromException("executor", e))
         finish()
@@ -241,9 +274,8 @@ def runFromPath(
     strict=False,
     summary_path=None,
     return_report=False,
-    preflight=None,
-    retry=None,
-    fail_fast=None,
+    smoke=False,
+    retries=0,
 ):
     from analyzer.utils.querying import BasePattern
     from analyzer.core.serialization import converter
@@ -283,9 +315,8 @@ def runFromPath(
 
     report = runTasks(
         analysis.analyzer, tasks, executor, output, max_sample_events=max_sample_events,
-        strict=strict, summary_path=summary_path, preflight=preflight, retry=retry,
-        fail_fast=fail_fast, analysis=analysis,
-        provenance=productionProvenance(path, executor_name, {
+        strict=strict, summary_path=summary_path, smoke=smoke, retries=retries,
+        provenance=productionProvenance(path, {
             "command": "run", **{k: v if v is None else str(v) for k, v in filters.items()},
             # every sample of each produced dataset at production time, so a
             # filtered snapshot cannot stand in for a whole dataset
@@ -307,9 +338,8 @@ def patchFromPath(
     limit_pipelines=None,
     strict=False,
     summary_path=None,
-    preflight=None,
-    retry=None,
-    fail_fast=None,
+    smoke=False,
+    retries=0,
 ):
 
     from analyzer.utils.querying import BasePattern
@@ -374,10 +404,7 @@ def patchFromPath(
             all_tasks.append(task)
 
     logger.info(f"Preparing to run {len(all_tasks)} tasks.")
-    from analyzer.core.snapshot import productionProvenance
-
     return runTasks(
         analysis.analyzer, all_tasks, executor, output, strict=strict, summary_path=summary_path,
-        preflight=preflight, retry=retry, fail_fast=fail_fast, analysis=analysis,
-        provenance=productionProvenance(path, executor_name, {"command": "patch", "existing": list(existing)}),
+        smoke=smoke, retries=retries,
     )

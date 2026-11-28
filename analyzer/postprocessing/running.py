@@ -177,7 +177,7 @@ def runResults(
             results,
             drop_sample_pattern=postprocessor.drop_sample_pattern,
             luminosity_override=postprocessor.luminosity_override,
-            completeness=getattr(postprocessor, "completeness", None),
+            completeness=postprocessor.completeness,
             evaluation=evaluation,
         )
 
@@ -219,7 +219,7 @@ def runPostprocessors(
     # Completeness over *all* inputs, before grouping or processing: a file
     # group must not pass merely because it lacks some samples.
     evaluation = None
-    policy = getattr(postprocessor, "completeness", None)
+    policy = postprocessor.completeness
     if policy is not None and policy.mode != "legacy":
         from analyzer.core.completeness import observePaths, evaluateCompleteness
 
@@ -231,9 +231,7 @@ def runPostprocessors(
         # files involved (the later merge would also reject them).
         evaluation = evaluateCompleteness(observePaths(input_files), policy.expected(), exclude)
         logger.info(f"Completeness ({policy.mode}): {evaluation.describe()}")
-        evaluation.raiseIfInvalid(f"postprocessing inputs ({len(input_files)} files)")
-        if policy.mode == "strict":
-            evaluation.raiseIfIncomplete(f"postprocessing inputs ({len(input_files)} files)")
+        policy.check(evaluation, context=f"postprocessing inputs ({len(input_files)} files)")
 
     if target_load_size is not None:
         peek_results, sizes = loadResults(

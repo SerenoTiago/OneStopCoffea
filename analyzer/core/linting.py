@@ -193,62 +193,10 @@ class MissingCutflowLinter(PipelineLinter):
         return messages
 
 
-class CalibrationCouplingLinter(PipelineLinter):
-    """NominalJetCalibration and Type1PuppiMET must be enabled together with
-    the same ``fastsim`` flag, Type1PuppiMET after NominalJetCalibration and
-    before every module reading its MET (the runtime check fails on the
-    first chunk; this finds it before processing)."""
-
-    name = "CalibrationCoupling"
-
-    def lint(self, pipeline_name, pipeline, metadatas):
-        from analyzer.modules.common.jet_calibration import NominalJetCalibration
-        from analyzer.modules.common.type1_met import Type1PuppiMET
-
-        def err(text):
-            return LintMessage(level=LintLevel.ERROR, category=self.name, message=text,
-                               pipeline_name=pipeline_name)
-
-        cals = [(i, m) for i, m in enumerate(pipeline) if isinstance(m, NominalJetCalibration)]
-        t1s = [(i, m) for i, m in enumerate(pipeline) if isinstance(m, Type1PuppiMET)]
-        if not cals and not t1s:
-            return []
-        out = []
-        if len(cals) > 1 or len(t1s) > 1:
-            out.append(err("more than one NominalJetCalibration / Type1PuppiMET module"))
-            return out
-        cal = cals[0] if cals else None
-        t1 = t1s[0] if t1s else None
-        cal_on = bool(cal and cal[1].enabled)
-        t1_on = bool(t1 and t1[1].enabled)
-        if cal_on and not t1_on:
-            out.append(err("NominalJetCalibration is enabled but Type1PuppiMET is missing or disabled"))
-        if t1_on and not cal_on:
-            out.append(err("Type1PuppiMET is enabled but NominalJetCalibration is missing or disabled"))
-        if cal and t1 and cal[1].fastsim != t1[1].fastsim:
-            out.append(err("NominalJetCalibration and Type1PuppiMET disagree on fastsim"))
-        if cal_on and t1_on:
-            if t1[0] < cal[0]:
-                out.append(err("Type1PuppiMET runs before NominalJetCalibration"))
-            meta = metadatas[0] if metadatas else None
-            met_col = t1[1].met_col
-            for i, m in enumerate(pipeline):
-                if i >= t1[0] or meta is None or i <= cal[0]:
-                    continue
-                try:
-                    inputs = m.inputs(meta)
-                except Exception:  # noqa: BLE001 - not this linter's concern
-                    continue
-                if inputs != "EVENTS" and any(met_col.contains(c) for c in inputs):
-                    out.append(err(f"{m.name()} reads {met_col} before Type1PuppiMET recomputes it"))
-        return out
-
-
 PIPELINE_LINTERS: list[PipelineLinter] = [
     DanglingSelectionLinter(),
     DataQualityLinter(),
     MissingCutflowLinter(),
-    CalibrationCouplingLinter(),
 ]
 
 ANALYSIS_LINTERS: list[AnalysisLinter] = [

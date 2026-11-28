@@ -1,5 +1,5 @@
-"""Production preflight, transient retries, fail-fast and expected-input
-snapshots (F3, 2026-11-27)."""
+"""Smoke-chunk preflight, transient retries and expected-input snapshots
+(F3, 2026-11-27; simplified in the reduction pass)."""
 
 import json
 import os
@@ -12,7 +12,7 @@ from click.testing import CliRunner
 
 from analyzer.core.completeness import CompletenessError, CompletenessPolicy
 from analyzer.core.era import EraRepo
-from analyzer.core.retry import RetryPolicy, callWithRetry, classifyException
+from analyzer.core.retry import callWithRetry, classifyException
 from analyzer.core.run_report import EXIT_INCOMPLETE, EXIT_OK
 from analyzer.core.running import patchFromPath, runFromPath
 from analyzer.core.snapshot import expectedFromSnapshots, loadSnapshot
@@ -29,6 +29,13 @@ needs_cvmfs = pytest.mark.skipif(not Path(JC["files"]["AK4"]).exists(), reason="
 
 
 # ------------------------------------------------------------- fixtures
+@pytest.fixture(autouse=True)
+def _no_retry_delay(monkeypatch):
+    import analyzer.core.retry as retry
+
+    monkeypatch.setattr(retry, "RETRY_DELAY", 0.0)
+
+
 def _setup(tmp_path, modules, files=(DATA,), name="analysis.yaml", n_events=N, executor=None,
            mc_normalization=None):
     (tmp_path / "eras").mkdir(exist_ok=True)
@@ -65,6 +72,14 @@ def _summary(out, name="run_summary.json"):
 
 def _results(out):
     return sorted(str(p) for p in Path(out).glob("*.result"))
+
+
+def _flakyCalls(tag):
+    """Attempts per chunk of the dynamically loaded ``FlakyIO`` module."""
+    import sys
+
+    mods = {id(m): m for m in list(sys.modules.values()) if isinstance(getattr(m, "FLAKY_CALLS", None), dict)}
+    return sorted(v for m in mods.values() for (t, _), v in m.FLAKY_CALLS.items() if t == tag)
 
 
 def _count(paths):
@@ -113,7 +128,10 @@ def test_exception_classification():
         assert classifyException(e) == "transient"  # a transient I/O cause
 
 
-def test_callWithRetry_bounds_and_delays():
+def test_callWithRetry_bounds_and_delays(monkeypatch):
+    import analyzer.core.retry as retry
+
+    monkeypatch.setattr(retry, "RETRY_DELAY", 5.0)
     calls, sleeps = [], []
 
     def flaky():
@@ -122,62 +140,42 @@ def test_callWithRetry_bounds_and_delays():
             raise OSError("[ERROR] Operation expired")
         return "ok"
 
-    out = callWithRetry(flaky, RetryPolicy(max_retries=2, delay=5), sleep=sleeps.append)
-    assert out.value == "ok" and out.attempts == 3 and len(out.retried) == 2 and sleeps == [5, 10]
+    assert callWithRetry(flaky, 2, sleep=sleeps.append) == "ok" and len(calls) == 3 and sleeps == [5, 10]
     calls.clear()
-    out = callWithRetry(flaky, RetryPolicy(max_retries=1, delay=1), sleep=lambda s: None)
-    assert out.exception is not None and out.attempts == 2 and out.classification == "transient"
-    out = callWithRetry(lambda: 1 / 0, RetryPolicy(max_retries=5), sleep=lambda s: None)
-    assert out.attempts == 1 and out.classification == "deterministic"
-    with pytest.raises(ValueError):
-        RetryPolicy(max_retries=-1)
+    with pytest.raises(OSError) as exhausted:
+        callWithRetry(flaky, 1, sleep=lambda s: None)
+    assert exhausted.value.attempts == 2  # bounded: 1 retry
+    with pytest.raises(KeyError) as det:
+        callWithRetry(lambda: {}["x"], 5, sleep=lambda s: None)
+    assert det.value.attempts == 1  # deterministic: never retried
 
 
 # ------------------------------------------------------ retries end to end
 def test_transient_failure_recovered_counts_once(tmp_path):
     cfg = _setup(tmp_path, [{"module_name": "FlakyIO", "kind": "transient", "times": 1, "tag": "rec"}])
-    report = _run(cfg, tmp_path / "out", strict=True, retry=RetryPolicy(max_retries=2, delay=0))
+    report = _run(cfg, tmp_path / "out", strict=True, retries=2)
     s = _summary(tmp_path / "out")
     assert report.exitCode() == EXIT_OK and s["status"] == "complete" and s["n_failures"] == 0
-    assert s["retries"]["n_units_retried"] == 4 and s["retries"]["n_recovered"] == 4
+    assert _flakyCalls("rec") == [2] * 4  # each chunk retried once
     assert _count(_results(tmp_path / "out")) == (N, N)  # each chunk contributes exactly once
 
 
 def test_persistent_transient_exhausts_and_is_reported(tmp_path):
     cfg = _setup(tmp_path, [{"module_name": "FlakyIO", "kind": "transient", "times": 99, "tag": "exh"}])
-    report = _run(cfg, tmp_path / "out", strict=True, retry=RetryPolicy(max_retries=2, delay=0))
+    report = _run(cfg, tmp_path / "out", strict=True, retries=2)
     s = _summary(tmp_path / "out")
     assert report.exitCode() == EXIT_INCOMPLETE and s["n_failures"] == 4
     assert {(f["classification"], f["attempts"]) for f in s["failures"]} == {("transient", 3)}
-    assert s["retries"]["n_exhausted"] == 4 and s["processed_events"] == 0
+    assert s["processed_events"] == 0
 
 
 @pytest.mark.parametrize("kind,cls", [("deterministic", "deterministic"), ("unknown", "unknown")])
 def test_non_transient_failures_are_not_retried(tmp_path, kind, cls):
     cfg = _setup(tmp_path, [{"module_name": "FlakyIO", "kind": kind, "times": 1, "tag": f"nr-{kind}"}])
-    report = _run(cfg, tmp_path / "out", strict=True, retry=RetryPolicy(max_retries=2, delay=0))
+    report = _run(cfg, tmp_path / "out", strict=True, retries=2)
     s = _summary(tmp_path / "out")
-    assert report.exitCode() == EXIT_INCOMPLETE and s["retries"]["n_units_retried"] == 0
-    assert {(f["classification"], f["attempts"]) for f in s["failures"]} == {(cls, 1)}
-
-
-def test_fail_fast_stops_and_keeps_unstarted_work_missing(tmp_path):
-    cfg = _setup(tmp_path, [{"module_name": "FailOnChunkStart", "fail_starts": [0, 10, 20, 30]}])
-    report = _run(cfg, tmp_path / "out", strict=True, fail_fast=2)
-    s = _summary(tmp_path / "out")
-    assert report.exitCode() == EXIT_INCOMPLETE and "fail-fast" in s["aborted"]
-    chunk_failures = [f for f in s["failures"] if f["stage"] == "chunk"]
-    assert len(chunk_failures) == 2  # the third chunk was never started
-    smp = s["samples"]["dy__s"]
-    assert smp["failed_events"] == 20 and smp["missing_events"] == 20
-    assert any(f["exception_type"] == "FailFastAbort" for f in s["failures"])
-
-
-def test_unrelated_deterministic_failures_do_not_trigger_fail_fast(tmp_path):
-    cfg = _setup(tmp_path, [{"module_name": "FailOnChunkStart", "fail_starts": [0, 30]}])
-    _run(cfg, tmp_path / "out", fail_fast=3)
-    s = _summary(tmp_path / "out")
-    assert s["aborted"] is None and len([f for f in s["failures"] if f["stage"] == "chunk"]) == 2
+    assert report.exitCode() == EXIT_INCOMPLETE
+    assert {(f["classification"], f["attempts"]) for f in s["failures"]} == {(cls, 1)}  # not retried
 
 
 def test_dask_retry_recovers_once(tmp_path):
@@ -207,11 +205,11 @@ def test_dask_retry_recovers_once(tmp_path):
     rep.registerTasks([task])
     with LocalCluster(n_workers=1, threads_per_worker=1, processes=False, dashboard_address=None) as cl, Client(cl) as c:
         out = list(dask_exec.run(c, 10, 2, Flaky(), [task], timeout=None, report=rep,
-                                 retry=RetryPolicy(max_retries=2, delay=0)))
+                                 retries=2))
     for r in out:
         rep.recordWritten(r.output_name, r.result, "mem")
     s = rep.summary()
-    assert s["complete"] and s["processed_events"] == 40 and s["retries"]["n_recovered"] == 1
+    assert s["complete"] and s["processed_events"] == 40 and Flaky.tries[20] == 2  # recovered once
 
 
 
@@ -221,23 +219,20 @@ def test_failure_after_partial_execution_contributes_once(tmp_path, monkeypatch,
     cutflow, count) and after the generator-weight sum and provenance were
     recorded: the failed attempt's partial results are discarded and the
     successful retry contributes exactly once."""
-    import analyzer.core.running as running
-    from analyzer.core.executors.dask_exec import LocalDaskExecutor
     from analyzer.core.results import loadResults
 
-    premade = running.getPremadeExcutors
-    monkeypatch.setattr(running, "getPremadeExcutors", lambda: {**premade(), "dask-10": LocalDaskExecutor(
-        min_workers=1, max_workers=1, processes=False, chunk_size=10, timeout=None,
-        dashboard_address=None, schedd_address=None)})
+    _dask10(monkeypatch)
     modules = [{"module_name": "RecordResults"},
                {"module_name": "FlakyIO", "kind": "transient", "times": 1, "tag": f"partial-{executor}"}]
     cfg = _setup(tmp_path, modules, mc_normalization="genweight")
     (tmp_path / "ref").mkdir()
     ref_cfg = _setup(tmp_path / "ref", [{"module_name": "RecordResults"}], mc_normalization="genweight")
-    report = _run(cfg, tmp_path / "out", executor=executor, strict=True, retry=RetryPolicy(max_retries=2, delay=0))
+    report = _run(cfg, tmp_path / "out", executor=executor, strict=True, retries=2)
     s = _summary(tmp_path / "out")
     assert report.exitCode() == EXIT_OK, s["failures"]
-    assert s["retries"]["n_units_retried"] == 4 and s["retries"]["n_recovered"] == 4 and s["n_failures"] == 0
+    assert s["n_failures"] == 0  # every chunk failed once (FlakyIO times=1), so every chunk was retried
+    if executor == "imm-10":  # (Dask pickles the dynamic module: its counter is not visible here)
+        assert _flakyCalls(f"partial-{executor}") == [2] * 4
     _run(ref_cfg, tmp_path / "ref_out", strict=True)  # no fault: the reference
 
     def content(out):
@@ -258,35 +253,38 @@ def test_failure_after_partial_execution_contributes_once(tmp_path, monkeypatch,
     assert got["gen"][0] == N and got["prov"] == {str(DATA): [(0, 10), (10, 20), (20, 30), (30, 40)]}
 
 
-# ------------------------------------------------------------ preflight
-def test_preflight_missing_branch_stops_before_processing(tmp_path):
+# ------------------------------------------------------- smoke preflight
+def _dask10(monkeypatch):
+    import analyzer.core.running as running
+    from analyzer.core.executors.dask_exec import LocalDaskExecutor
+
+    premade = running.getPremadeExcutors
+    monkeypatch.setattr(running, "getPremadeExcutors", lambda: {**premade(), "dask-10": LocalDaskExecutor(
+        min_workers=1, max_workers=1, processes=False, chunk_size=10, timeout=None,
+        dashboard_address=None, schedd_address=None)})
+
+
+def test_smoke_missing_branch_stops_before_processing(tmp_path):
     from analyzer.cli.cli import cli
 
     cfg = _setup(tmp_path, [{"module_name": "NeedsColumn", "column": "Muon.no_such_branch"}])
-    report = _run(cfg, tmp_path / "out", strict=True, preflight=_pf())
+    report = _run(cfg, tmp_path / "out", strict=True, smoke=True)
     s = _summary(tmp_path / "out")
     assert report.exitCode() == EXIT_INCOMPLETE and not _results(tmp_path / "out")
-    (f,) = s["failures"]
-    assert f["stage"] == "preflight" and f["exception_type"] == "SchemaError" and "Muon.no_such_branch" in f["message"]
+    assert s["failures"] and {f["stage"] for f in s["failures"]} == {"smoke"}
+    assert s["smoke"][0]["ok"] is False and "no_such_branch" in " ".join(s["smoke"][0]["errors"])
     res = CliRunner().invoke(cli, ["run", str(cfg), str(tmp_path / "o2"), "-e", "imm-10", "--strict", "--preflight"])
     assert res.exit_code == EXIT_INCOMPLETE
     ok = _setup(tmp_path, [{"module_name": "NeedsColumn", "column": "Muon.pt"}], name="ok.yaml")
-    assert _run(ok, tmp_path / "o3", strict=True, preflight=_pf()).exitCode() == EXIT_OK
+    assert _run(ok, tmp_path / "o3", strict=True, smoke=True).exitCode() == EXIT_OK
 
 
-def _pf(**kw):
-    from analyzer.core.preflight import PreflightOptions
-
-    return PreflightOptions(**kw)
-
-
-def test_preflight_inaccessible_representative(tmp_path):
+def test_smoke_inaccessible_representative(tmp_path):
     gone = tmp_path / "gone.root"
     cfg = _setup(tmp_path, [], files=[gone, DATA], n_events=N)
-    report = _run(cfg, tmp_path / "out", preflight=_pf())
+    _run(cfg, tmp_path / "out", smoke=True)
     s = _summary(tmp_path / "out")
-    pre = s["preflight"]["submit"]["groups"][0]
-    assert pre["file"] == str(DATA) and len(pre["inaccessible_tried"]) == 1  # next candidate used
+    assert [(x["file"], x["ok"]) for x in s["smoke"]] == [(str(gone), False), (str(DATA), True)]  # next candidate
     # the inaccessible file stays intended work: a preparation failure, missing
     # in the summary, listed (count unknown) in the expected-input snapshot
     assert [(f["stage"], f["file_path"]) for f in s["failures"]] == [("preparation", str(gone))]
@@ -295,81 +293,23 @@ def test_preflight_inaccessible_representative(tmp_path):
     assert {f["physical"]: f["nevents"] for f in snap["samples"]["dy/s"]["files"]} == {str(gone): None, str(DATA): N}
     (tmp_path / "b").mkdir()
     cfg2 = _setup(tmp_path / "b", [], files=[gone], n_events=N)
-    report = _run(cfg2, tmp_path / "out2", strict=True, preflight=_pf())
+    report = _run(cfg2, tmp_path / "out2", strict=True, smoke=True)
     s2 = _summary(tmp_path / "out2")
-    (f,) = s2["failures"]
-    assert f["exception_type"] == "InputInaccessible" and report.exitCode() == EXIT_INCOMPLETE
+    assert [f["stage"] for f in s2["failures"]] == ["smoke"] and report.exitCode() == EXIT_INCOMPLETE
     assert not _results(tmp_path / "out2") and s2["processed_events"] == 0  # nothing processed
     snap2 = json.loads((tmp_path / "out2" / "expected_inputs.json").read_text())
     assert [f["physical"] for f in snap2["samples"]["dy/s"]["files"]] == [str(gone)]  # still intended
 
 
 @needs_cvmfs
-def test_calibration_preflight_conditions(tmp_path):
-    import copy
-    from analyzer.modules.common.jet_calibration import NominalJetCalibration, checkJecPayload, jec_keys, load_corrections
-    from analyzer.modules.common.type1_met import Type1PuppiMET
+def test_jer_smear_checksum_is_mandatory():
+    from analyzer.modules.common.jet_calibration import load_smear
 
-    mc = {"era": ERA, "sample_type": "MC", "dataset_name": "d"}
-    data = {"era": ERA, "sample_type": "Data", "dataset_name": "d"}
-    NominalJetCalibration(enabled=True).preflight(mc)
-    NominalJetCalibration(enabled=True).preflight(data)
-    Type1PuppiMET(enabled=True).preflight(mc)
-
-    def era(**changes):
-        e = copy.deepcopy(ERA)
-        e["jet_corrections"] = {**ERA["jet_corrections"], **changes}
-        return e
-
-    bad_md5 = {"era": era(smear_md5="0" * 32), "sample_type": "MC", "dataset_name": "d"}
+    assert load_smear(JC)["JERSmear"] is not None
+    with pytest.raises(RuntimeError, match="smear_md5"):
+        load_smear({k: v for k, v in JC.items() if k != "smear_md5"})
     with pytest.raises(RuntimeError, match="md5"):
-        NominalJetCalibration(enabled=True).preflight(bad_md5)
-    shutil.copy(JC["files"]["smear"], tmp_path / "smear.json.gz")
-    no_file = {"era": era(files={**JC["files"], "AK4": str(tmp_path / "missing.json.gz")}), "sample_type": "MC"}
-    with pytest.raises(Exception):
-        NominalJetCalibration(enabled=True).preflight(no_file)
-    bad_key = {"era": era(jec={**JC["jec"], "version": "V99"}), "sample_type": "MC"}
-    with pytest.raises(KeyError, match="V99"):
-        NominalJetCalibration(enabled=True).preflight(bad_key)
-    cset = load_corrections(JC["files"]["AK4"])
-    with pytest.raises(RuntimeError, match="inputs"):
-        checkJecPayload(cset, jec_keys(mc, False), is_data=True)  # wrong signature (no run input)
-    # conditional requirements: nothing for disabled / FastSim; no JER payloads for data
-    for module in (NominalJetCalibration(enabled=False), NominalJetCalibration(enabled=True, fastsim=True),
-                   Type1PuppiMET(enabled=False), Type1PuppiMET(enabled=True, fastsim=True)):
-        module.preflight(no_file)
-    data_bad_smear = {"era": era(smear_md5="0" * 32), "sample_type": "Data"}
-    NominalJetCalibration(enabled=True).preflight(data_bad_smear)
-
-
-@needs_cvmfs
-def test_jetid_vetomap_preflight():
-    from analyzer.modules.common.jets import JetID, VetoMap
-
-    meta = {"era": ERA, "sample_type": "MC"}
-    JetID(input_col="Jet", output_col="Jet.jetId").preflight(meta)
-    VetoMap(input_col="Jet").preflight(meta)
-
-
-def test_calibration_coupling_lint():
-    from analyzer.core.linting import CalibrationCouplingLinter
-    from analyzer.core.columns import Column
-    from analyzer.modules.common.iso_tracks import IsoTrackMaker
-    from analyzer.modules.common.jet_calibration import NominalJetCalibration as E1
-    from analyzer.modules.common.type1_met import Type1PuppiMET as E2
-
-    lint = CalibrationCouplingLinter().lint
-    meta = [{"era": ERA, "sample_type": "MC"}]
-    iso = IsoTrackMaker(input_col=Column("IsoTrack"), output_col=Column("goodIsoTrack"),
-                        htmiss_col=Column("PuppiMET.pt"), htmiss_phi_col=Column("PuppiMET.phi"))
-    assert lint("p", [E1(enabled=True), E2(enabled=True), iso], meta) == []
-    assert lint("p", [E1(enabled=False), E2(enabled=False)], meta) == []
-    assert lint("p", [iso], meta) == []
-    msgs = lambda pipe: [m.message for m in lint("p", pipe, meta)]  # noqa: E731
-    assert any("Type1PuppiMET is missing or disabled" in m for m in msgs([E1(enabled=True), E2(enabled=False)]))
-    assert any("NominalJetCalibration is missing" in m for m in msgs([E2(enabled=True)]))
-    assert any("disagree on fastsim" in m for m in msgs([E1(enabled=True, fastsim=True), E2(enabled=True)]))
-    assert any("before Type1PuppiMET" in m for m in msgs([E1(enabled=True), iso, E2(enabled=True)]))
+        load_smear({**JC, "smear_md5": "0" * 32})  # a cached set never bypasses the pin
 
 
 @needs_cvmfs
@@ -382,51 +322,46 @@ def test_production_configs_pass_lint():
         assert not [m for m in msgs if m.level == LintLevel.ERROR], f
 
 
-# ---------------------------------------------------------------- canary
-def test_canary_runs_and_does_not_contribute(tmp_path):
+def test_smoke_chunk_does_not_contribute(tmp_path):
     cfg = _setup(tmp_path, [])
-    report = _run(cfg, tmp_path / "out", strict=True, preflight=_pf(canary=True, canary_events=7))
+    report = _run(cfg, tmp_path / "out", strict=True, smoke=True)
     s = _summary(tmp_path / "out")
-    assert report.exitCode() == EXIT_OK and s["preflight"]["canary"][0]["ok"] is True
-    assert s["preflight"]["canary"][0]["events"] == 7
-    assert _count(_results(tmp_path / "out")) == (N, N)  # canary events not counted
+    assert report.exitCode() == EXIT_OK and s["smoke"][0]["ok"] is True
+    assert _count(_results(tmp_path / "out")) == (N, N)  # smoke events not counted
 
 
-def test_canary_failure_stops_before_processing(tmp_path):
+def test_smoke_failure_stops_before_processing(tmp_path):
     cfg = _setup(tmp_path, [{"module_name": "FailOnChunkStart", "fail_starts": [0]}])
-    report = _run(cfg, tmp_path / "out", strict=True, preflight=_pf(canary=True))
+    report = _run(cfg, tmp_path / "out", strict=True, smoke=True)
     s = _summary(tmp_path / "out")
     assert report.exitCode() == EXIT_INCOMPLETE and not _results(tmp_path / "out")
-    assert [f["stage"] for f in s["failures"]] == ["canary"]
+    assert [f["stage"] for f in s["failures"]] == ["smoke"]  # deterministic: no other candidate tried
 
 
-def test_local_dask_with_canary_and_retries(tmp_path, monkeypatch):
-    import analyzer.core.running as running
-    from analyzer.core.executors.dask_exec import LocalDaskExecutor
-
-    premade = running.getPremadeExcutors
-    monkeypatch.setattr(running, "getPremadeExcutors", lambda: {**premade(), "dask-10": LocalDaskExecutor(
-        min_workers=1, max_workers=1, processes=False, chunk_size=10, timeout=None,
-        dashboard_address=None, schedd_address=None)})
+def test_local_dask_smoke_and_retries(tmp_path, monkeypatch):
+    _dask10(monkeypatch)
     cfg = _setup(tmp_path, [{"module_name": "FlakyIO", "kind": "transient", "times": 1, "tag": "dask"}])
-    report = _run(cfg, tmp_path / "out", executor="dask-10", strict=True, preflight=_pf(canary=True),
-                  retry=RetryPolicy(max_retries=2, delay=0))
+    report = _run(cfg, tmp_path / "out", executor="dask-10", strict=True, smoke=True, retries=2)
     s = _summary(tmp_path / "out")
     assert report.exitCode() == EXIT_OK, s["failures"]
-    assert s["preflight"]["canary"][0]["ok"] and s["retries"]["n_recovered"] >= 3
-    assert _count(_results(tmp_path / "out")) == (N, N)
+    assert s["smoke"][0]["ok"] and _count(_results(tmp_path / "out")) == (N, N)
+    bad = _setup(tmp_path, [{"module_name": "FailOnChunkStart", "fail_starts": [0]}], name="bad.yaml")
+    report = _run(bad, tmp_path / "out_bad", executor="dask-10", strict=True, smoke=True)
+    assert [f["stage"] for f in _summary(tmp_path / "out_bad")["failures"]] == ["smoke"]
+    assert not _results(tmp_path / "out_bad")
 
 
 # -------------------------------------------------------------- snapshots
-def test_snapshot_written_immutable_and_authoritative(tmp_path):
+def test_snapshot_written_and_immutable(tmp_path):
     cfg = _setup(tmp_path, [])
     _run(cfg, tmp_path / "out", strict=True)
     snap = tmp_path / "out" / "expected_inputs.json"
     data = loadSnapshot(snap)
     smp = data["samples"]["dy/s"]
-    assert data["authoritative"] and smp["scope"] == "full_dataset" and smp["n_events"] == N
+    assert smp["n_events"] == N
     assert smp["files"][0]["nevents"] == N and smp["files"][0]["logical"] == os.path.normpath(str(DATA))
-    assert data["provenance"]["config_sha256"] and data["provenance"]["command"] == "run"
+    prov = data["provenance"]
+    assert prov["config_sha256"] and prov["command"] == "run" and "git" in prov and "filter_sample" in prov
     assert not os.access(snap, os.W_OK)
     _run(cfg, tmp_path / "out", strict=True)  # a second run never overwrites it
     assert (tmp_path / "out" / "expected_inputs_1.json").exists() and loadSnapshot(snap) == data
@@ -443,14 +378,13 @@ def test_snapshot_based_completeness(tmp_path, monkeypatch):
     _run(bad, tmp_path / "main")
     snap = str(tmp_path / "main" / "expected_inputs.json")
     main = _results(tmp_path / "main")
-    assert loadSnapshot(snap)["authoritative"]  # the intended inputs, despite the failed chunk
+    assert loadSnapshot(snap)["samples"]["dy/s"]["files"]  # the intended inputs, despite the failed chunk
     rep = _check(main, [snap])
     assert not rep.complete and rep.get("dy", "s").incomplete_files  # main alone incomplete
     patchFromPath(str(good), main, str(tmp_path / "patch"), "imm-10", strict=True)
     both = main + _results(tmp_path / "patch")
     assert _check(both, [snap]).complete  # main + patch against the ORIGINAL expectation
-    with pytest.raises(CompletenessError, match="not an original full-production"):
-        _check(both, [str(tmp_path / "patch" / "expected_inputs.json")])  # a patch cannot define it
+    assert not (tmp_path / "patch" / "expected_inputs.json").exists()  # a patch never defines it
     # removing a result file is detected although the run summary of the patch said complete
     assert _summary(tmp_path / "patch")["complete"]
     assert not _check(main[1:] + _results(tmp_path / "patch"), [snap]).complete
@@ -479,8 +413,7 @@ def test_snapshot_based_completeness(tmp_path, monkeypatch):
 def test_event_limited_and_invalid_snapshots_are_refused(tmp_path):
     cfg = _setup(tmp_path, [])
     _run(cfg, tmp_path / "lim", max_sample_events=10)
-    with pytest.raises(CompletenessError, match="event-limited or patch"):
-        loadSnapshot(tmp_path / "lim" / "expected_inputs.json")
+    assert not (tmp_path / "lim" / "expected_inputs.json").exists()  # event-limited: no snapshot
     _run(cfg, tmp_path / "full")
     good = json.loads((tmp_path / "full" / "expected_inputs.json").read_text())
 
@@ -488,6 +421,9 @@ def test_event_limited_and_invalid_snapshots_are_refused(tmp_path):
         p = tmp_path / name
         p.write_text(json.dumps(data))
         return str(p)
+
+    with pytest.raises(CompletenessError, match="kind/version"):  # e.g. an F3 v1 (possibly limited) snapshot
+        loadSnapshot(write("v1.json", {**good, "snapshot_version": 1}))
 
     tampered = json.loads(json.dumps(good))
     tampered["samples"]["dy/s"]["n_events"] = N + 1  # file counts no longer sum to n_events
@@ -583,7 +519,7 @@ def test_filtered_snapshot_is_authoritative_only_for_its_samples(tmp_path):
     runFromPath(str(cfg), str(tmp_path / "only_s"), "imm-10", filter_sample="s", strict=True)
     snap_s = str(tmp_path / "only_s" / "expected_inputs.json")
     data = loadSnapshot(snap_s)
-    assert data["authoritative"] and list(data["samples"]) == ["dy/s"]
+    assert list(data["samples"]) == ["dy/s"]
     assert data["provenance"]["filter_sample"] == "s" and data["provenance"]["dataset_samples"] == {"dy": ["s", "s2"]}
     res_s = _results(tmp_path / "only_s")
     assert _check(res_s, [snap_s], require=["dy/s"]).complete  # sample-level: fine

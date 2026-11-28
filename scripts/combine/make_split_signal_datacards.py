@@ -22,11 +22,13 @@ SIGNAL_RE = re.compile(
 )
 
 # Analysis configurations that produced the result files: their dataset
-# definitions are the expected inputs of the strict completeness check.
-DEFAULT_COMPLETENESS_CONFIGS = (
+# definitions are the expected inputs of the strict completeness check
+# (relative to the repository, independent of the working directory).
+REPO = Path(__file__).resolve().parents[2]
+DEFAULT_COMPLETENESS_CONFIGS = tuple(str(REPO / c) for c in (
     "configurations/production/hadronic_susy/backgrounds_corrected.yaml",
     "configurations/production/hadronic_susy/split_signals.yaml",
-)
+))
 
 DEFAULT_BACKGROUNDS = (
     "qcd_inclusive_2024",
@@ -157,13 +159,13 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--diagnostic-mc-policy",
-        choices=("subset_extrapolated", "full_sample_denominator", "unnormalized"),
-        default=None,
+        "--diagnostic",
+        action="store_true",
         help=(
             "DIAGNOSTICS ONLY: accept incomplete inputs (data never extrapolated, "
-            "incomplete MC normalized with this policy). Without it, every datacard "
-            "requires complete signal and background results."
+            "incomplete MC normalized over its processed subset, i.e. extrapolated). "
+            "Outputs and configs go to *_DIAGNOSTIC directories. Without it, every "
+            "datacard requires complete signal and background results."
         ),
     )
     parser.add_argument(
@@ -265,7 +267,7 @@ def yaml_for_signal(
     luminosity_override: float | None = None,
     auto_mc_stats: int | None = 0,
     completeness_configs: list[str] | tuple[str, ...] = DEFAULT_COMPLETENESS_CONFIGS,
-    diagnostic_mc_policy: str | None = None,
+    diagnostic: bool = False,
     completeness_snapshots: list[str] | tuple[str, ...] | None = None,
 ) -> str:
     mstop = int(signal["mstop"])
@@ -293,12 +295,12 @@ def yaml_for_signal(
     )
 
     require = [f"2stop_{mstop}_2024_splitLSP/signal_T2tt_{mstop}_{mlsp}", *backgrounds]
-    if diagnostic_mc_policy is None:
+    if not diagnostic:
         completeness_lines = "  completeness:\n    mode: strict\n"
     else:
         completeness_lines = (
             "  # DIAGNOSTIC: incomplete inputs accepted; not a final physics product.\n"
-            f"  completeness:\n    mode: diagnostic\n    mc_policy: {diagnostic_mc_policy}\n"
+            "  completeness:\n    mode: diagnostic\n"
         )
     if completeness_snapshots:
         completeness_lines += f"    expected_snapshots: {json.dumps([str(c) for c in completeness_snapshots])}\n"
@@ -363,8 +365,15 @@ def main() -> int:
     if args.completeness_snapshots and args.completeness_configs:
         print("ERROR: give --completeness-config or --completeness-snapshot, not both", file=sys.stderr)
         return 2
+    if args.allow_missing_backgrounds and not args.diagnostic:
+        print("ERROR: --allow-missing-backgrounds requires --diagnostic: final (strict) datacards "
+              "need every required background", file=sys.stderr)
+        return 2
     output_dir = args.output_dir.resolve()
     config_dir = args.config_dir.resolve()
+    if args.diagnostic:  # never mistaken for final products
+        output_dir, config_dir = (d.with_name(d.name + "_DIAGNOSTIC") for d in (output_dir, config_dir))
+        print(f"DIAGNOSTIC datacards (incomplete inputs accepted, not final): {output_dir}")
     backgrounds = args.backgrounds or list(DEFAULT_BACKGROUNDS)
 
     missing_dirs = [d for d in results_dirs if not d.is_dir()]
@@ -425,7 +434,7 @@ def main() -> int:
                 str(Path(c).resolve())
                 for c in (args.completeness_configs or DEFAULT_COMPLETENESS_CONFIGS)
             ],
-            diagnostic_mc_policy=args.diagnostic_mc_policy,
+            diagnostic=args.diagnostic,
             completeness_snapshots=[str(Path(c).resolve()) for c in (args.completeness_snapshots or [])],
         )
         config_path.write_text(config_text)

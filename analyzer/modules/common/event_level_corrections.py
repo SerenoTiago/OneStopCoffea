@@ -191,11 +191,6 @@ class GoldenLumi(AnalyzerModule):
     def outputs(self, metadata):
         return [Column(("Selection", self.selection_name))]
 
-    def preflight(self, metadata):
-        import coffea.lumi_tools as ltools
-
-        ltools.LumiMask(metadata["era"]["golden_json"])
-
     def run(self, columns, params):
         import coffea.lumi_tools as ltools
 
@@ -253,14 +248,6 @@ class NoiseFilter(AnalyzerModule):
 
     def inputs(self, metadata):
         return [Column("Flag")]
-
-    def preflightSchema(self, metadata, fields):
-        try:
-            check_noise_filter_flags(metadata["era"]["noise_filters"], sorted(fields.get("Flag", ())),
-                                     metadata["era"].get("name"))
-        except Exception as e:  # noqa: BLE001 - reported as a schema problem
-            return [f"NoiseFilter: {e}"]
-        return []
 
     def outputs(self, metadata):
         return [Column(("Selection", self.selection_name))]

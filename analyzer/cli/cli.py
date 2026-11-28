@@ -38,17 +38,35 @@ def cli(log_level):
     logging.getLogger("analyzer").setLevel(log_level.value)
 
 
-def _reliabilityOptions(preflight, canary, retries, retry_delay, fail_fast):
-    from analyzer.core.preflight import PreflightOptions
-    from analyzer.core.retry import RetryPolicy
+def _runOptions(func):
+    """Options shared by ``osca run`` and ``osca patch``."""
+    options = [
+        click.option(
+            "--strict/--permissive",
+            default=False,
+            help="Strict: exit with status 3 if any processing failure was recorded or the "
+            "intended inputs are not fully covered. Permissive (default, legacy): report "
+            "only. A failed result write exits with status 4 in both modes.",
+        ),
+        click.option("--summary", "summary_path", type=click.Path(dir_okay=False), default=None,
+                     help="Run summary JSON (default: <output>/run_summary.json)."),
+        click.option("--preflight/--no-preflight", "smoke", default=False,
+                     help="First process one small chunk of a representative file per task group "
+                     "where the bulk work runs (results discarded); any failure stops the run."),
+        click.option("--retries", type=int, default=0, show_default=True,
+                     help="Additional attempts for transient (network / XRootD) failures, per chunk or file."),
+    ]
+    for option in reversed(options):
+        func = option(func)
+    return func
 
-    if canary and not preflight:
-        raise click.UsageError("--canary requires --preflight")
-    return dict(
-        preflight=PreflightOptions(canary=canary) if preflight else None,
-        retry=RetryPolicy(max_retries=retries, delay=retry_delay) if retries else None,
-        fail_fast=fail_fast,
-    )
+
+def _exit(report):
+    import sys
+
+    code = report.exitCode()
+    if code:
+        sys.exit(code)
 
 
 @cli.command()
@@ -58,52 +76,12 @@ def _reliabilityOptions(preflight, canary, retries, retry_delay, fail_fast):
 @click.option("--max-sample-events", type=int, default=None)
 @click.option("--filter-dataset", type=str, default=None)
 @click.option("--filter-sample", type=str, default=None)
-@click.option(
-    "--strict/--permissive",
-    default=False,
-    help="Strict: exit with status 3 if any processing failure was recorded or the "
-    "intended inputs are not fully covered. Permissive (default, legacy): report "
-    "only. A failed result write exits with status 4 in both modes.",
-)
-@click.option(
-    "--summary",
-    "summary_path",
-    type=click.Path(dir_okay=False),
-    default=None,
-    help="Run summary JSON (default: <output>/run_summary.json).",
-)
-@click.option("--preflight/--no-preflight", default=False,
-              help="Before processing: validate the correction payloads, configuration (lint) and "
-              "representative input schemas of the submitted tasks; stop on any problem.")
-@click.option("--canary/--no-canary", default=False,
-              help="With --preflight: also run module checks and a small chunk per task group on the "
-              "workers before the bulk submission (result discarded).")
-@click.option("--retries", type=int, default=0, show_default=True,
-              help="Additional attempts for transient (network / XRootD) failures, per chunk or file.")
-@click.option("--retry-delay", type=float, default=10.0, show_default=True,
-              help="Seconds before the n-th retry are n * this value.")
-@click.option("--fail-fast", type=int, default=None,
-              help="Stop starting new work after this many deterministic failures with the same "
-              "signature (unstarted work stays missing).")
-def run(
-    input,
-    output,
-    executor,
-    max_sample_events,
-    filter_dataset,
-    filter_sample,
-    strict,
-    summary_path,
-    preflight,
-    canary,
-    retries,
-    retry_delay,
-    fail_fast,
-):
-    import sys
+@_runOptions
+def run(input, output, executor, max_sample_events, filter_dataset, filter_sample, strict, summary_path,
+        smoke, retries):
     from analyzer.core.running import runFromPath
 
-    report = runFromPath(
+    _exit(runFromPath(
         input,
         output,
         executor,
@@ -113,11 +91,9 @@ def run(
         strict=strict,
         summary_path=summary_path,
         return_report=True,
-        **_reliabilityOptions(preflight, canary, retries, retry_delay, fail_fast),
-    )
-    code = report.exitCode()
-    if code:
-        sys.exit(code)
+        smoke=smoke,
+        retries=retries,
+    ))
 
 
 @cli.command()
@@ -269,51 +245,12 @@ def check(files, configurations, snapshots, require, only_bad, strict, json_path
 @click.option("--executor", "-e", type=str, required=True)
 @click.option("--filter-dataset", type=str, default=None)
 @click.option("--filter-sample", type=str, default=None)
-@click.option(
-    "--strict/--permissive",
-    default=False,
-    help="Strict: exit with status 3 unless all missing work was recovered "
-    "(see osca run --help).",
-)
-@click.option(
-    "--summary",
-    "summary_path",
-    type=click.Path(dir_okay=False),
-    default=None,
-    help="Run summary JSON (default: <output>/run_summary.json).",
-)
-@click.option("--preflight/--no-preflight", default=False,
-              help="Before processing: validate the correction payloads, configuration (lint) and "
-              "representative input schemas of the submitted tasks; stop on any problem.")
-@click.option("--canary/--no-canary", default=False,
-              help="With --preflight: also run module checks and a small chunk per task group on the "
-              "workers before the bulk submission (result discarded).")
-@click.option("--retries", type=int, default=0, show_default=True,
-              help="Additional attempts for transient (network / XRootD) failures, per chunk or file.")
-@click.option("--retry-delay", type=float, default=10.0, show_default=True,
-              help="Seconds before the n-th retry are n * this value.")
-@click.option("--fail-fast", type=int, default=None,
-              help="Stop starting new work after this many deterministic failures with the same "
-              "signature (unstarted work stays missing).")
-def patch(
-    inputs,
-    output,
-    configuration,
-    executor,
-    filter_dataset,
-    filter_sample,
-    strict,
-    summary_path,
-    preflight,
-    canary,
-    retries,
-    retry_delay,
-    fail_fast,
-):
-    import sys
+@_runOptions
+def patch(inputs, output, configuration, executor, filter_dataset, filter_sample, strict, summary_path,
+          smoke, retries):
     from analyzer.core.running import patchFromPath
 
-    report = patchFromPath(
+    _exit(patchFromPath(
         configuration,
         inputs,
         output,
@@ -322,11 +259,9 @@ def patch(
         filter_sample=filter_sample,
         strict=strict,
         summary_path=summary_path,
-        **_reliabilityOptions(preflight, canary, retries, retry_delay, fail_fast),
-    )
-    code = report.exitCode()
-    if code:
-        sys.exit(code)
+        smoke=smoke,
+        retries=retries,
+    ))
 
 
 @cli.command()

@@ -16,11 +16,11 @@ from analyzer.core.event_collection import (
     FileSet,
     FileListCollection,
     buildMissingFileset,
-    rangeOverlaps,
 )
 from analyzer.core.exceptions import ResultIntegrityError
 from analyzer.core.executors.executor import ExecutionTask
 from analyzer.core.results import ResultGroup, ResultProvenance, loadResults
+from analyzer.utils.intervals import overlappingPairs
 from analyzer.core.run_report import (
     EXIT_INCOMPLETE,
     EXIT_OK,
@@ -256,7 +256,7 @@ def test_duplicate_overlapping_and_incompatible_ranges_are_rejected():
     merged = _sample({(0, 10)})
     merged += _sample({(10, 20)})  # adjacent ranges are fine
     assert merged["d"]["s"]["_provenance"].chunked_events == 20
-    assert rangeOverlaps([(0, 10)], [(10, 20)]) == [] and rangeOverlaps([(0, 10)], [(9, 20)]) == [((0, 10), (9, 20))]
+    assert overlappingPairs([(0, 10), (10, 20)]) == [] and overlappingPairs([(0, 10), (9, 20)]) == [((0, 10), (9, 20))]
 
 
 def test_summary_flags_unexpected_duplicate_and_missing_ranges(tmp_path):
@@ -316,6 +316,25 @@ def test_atomic_write_preserves_existing_file_and_cleans_up(tmp_path):
     assert target.read_bytes() == b"valid" and [p.name for p in tmp_path.iterdir()] == ["x.result"]
     atomicWriteBytes(target, b"new")
     assert target.read_bytes() == b"new"
+
+
+def test_atomic_write_permissions(tmp_path):
+    """Ordinary creation permissions (umask applied by the kernel, as for
+    open()), not mkstemp's 0600; a replaced file keeps its mode."""
+    import os
+    import stat
+
+    old = os.umask(0o022)  # test process only
+    try:
+        new = atomicWriteBytes(tmp_path / "new.result", b"x")
+        assert stat.S_IMODE(new.stat().st_mode) == 0o644
+        shared = tmp_path / "shared.result"
+        shared.write_bytes(b"old")
+        os.chmod(shared, 0o664)
+        atomicWriteBytes(shared, b"new")
+        assert stat.S_IMODE(shared.stat().st_mode) == 0o664 and shared.read_bytes() == b"new"
+    finally:
+        os.umask(old)
 
 
 def test_result_write_failure_gives_exit_4_and_is_not_processed(tmp_path, monkeypatch):
@@ -409,9 +428,11 @@ def test_fileinfo_empty_and_fileset_isub():
     b = FileSet(files={"f": FileInfo("f", 20, chunks={(0, 10)})})
     a -= b
     assert a.files["f"].chunks == {(10, 20)} and a.files["g"].chunks == {(0, 5)}
-    c = FileSet(files={"f": FileInfo("f", 20)})  # unchunked on both sides
+    c = FileSet(files={"f": FileInfo("f", 20)})  # unchunked on both sides: nothing left
     c -= FileSet(files={"f": FileInfo("f", 20)})
     assert c.files["f"].chunks == set()
+    with pytest.raises(RuntimeError, match="chunked and unchunked"):  # whole file minus a range
+        FileSet(files={"f": FileInfo("f", 20)}).__isub__(FileSet(files={"f": FileInfo("f", 20, chunks={(0, 10)})}))
 
 
 def test_processing_failure_records_are_picklable():

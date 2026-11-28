@@ -11,7 +11,6 @@ from typing import Any
 
 import dask
 from analyzer.configuration import CONFIG
-from analyzer.core.event_collection import FileChunk
 from analyzer.core.results import ResultBase
 from attrs import define, field
 from dask.sizeof import sizeof
@@ -31,8 +30,8 @@ from .condor_tools import createCondorPackage
 from .executor import CompletedTask, Executor
 from .finalizers import basicFinalizer
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
-from analyzer.core.retry import RetryPolicy, callWithRetry
-from analyzer.core.run_report import ProcessingFailure, RetryRecord, RunReport
+from analyzer.core.retry import callWithRetry
+from analyzer.core.run_report import ProcessingFailure, RunReport
 
 logger = logging.getLogger("analyzer")
 
@@ -97,18 +96,11 @@ class AnalyzerRuntimeError(ExceptionGroup):
 
 
 @define
-class DaskRunException:
-    chunk: FileChunk
-    exception: Exception
-
-
-@define
 class DaskRunResult:
     maybe_result: CompletedTask | ResultBase | None
     # ProcessingFailure records of the chunks merged into this result
     maybe_exceptions: list[ProcessingFailure] = field(factory=list)
     events_processed: int = 0  # successfully processed events only
-    retries: list[RetryRecord] = field(factory=list)  # retried chunks (recovered or not)
 
     def __iadd__(self, other: DaskRunResult):
         if self.maybe_result is None and other.maybe_result is not None:
@@ -117,7 +109,6 @@ class DaskRunResult:
             self.maybe_result += other.maybe_result
         self.maybe_exceptions += other.maybe_exceptions
         self.events_processed += other.events_processed
-        self.retries += other.retries
         return self
 
 
@@ -181,35 +172,22 @@ def runWithFinalize(analyzer, *args, **kwargs):
     return ret
 
 
-def _retryRecord(stage, task, out, chunk=None, file_path=None):
-    if not out.retried:
-        return []
-    return [RetryRecord(
-        stage, task.output_name, chunk.file_path if chunk is not None else file_path,
-        chunk.event_start if chunk is not None else None,
-        chunk.event_stop if chunk is not None else None,
-        out.attempts, out.exception is None,
-        [f"{r.exception_type}: {r.message[:200]}" for r in out.retried])]
-
-
-def getPrepFunc(task, retry=None):
+def getPrepFunc(task, retries=0):
     """File preparation with transient retries, run on a worker.  Returns
-    (FileInfo or None, ProcessingFailure or None, retry records)."""
+    (FileInfo or None, ProcessingFailure or None)."""
 
     def prep(update):
         path = update.args[0]
-        out = callWithRetry(update, retry, f"preparation of {path}")
-        failure = None
-        if out.exception is not None:
-            failure = ProcessingFailure.fromException(
-                "preparation", out.exception, metadata=task.metadata, output_name=task.output_name,
-                file_path=path, classification=out.classification, attempts=out.attempts)
-        return out.value, failure, _retryRecord("preparation", task, out, file_path=path)
+        try:
+            return callWithRetry(update, retries, f"preparation of {path}"), None
+        except Exception as e:  # noqa: BLE001 - returned to the driver
+            return None, ProcessingFailure.fromException(
+                "preparation", e, metadata=task.metadata, output_name=task.output_name, file_path=path)
 
     return prep
 
 
-def getAnalyzerRunFunc(analyzer, task, timeout=120, retry: RetryPolicy | None = None):
+def getAnalyzerRunFunc(analyzer, task, timeout=120, retries=0):
     from analyzer.utils.load import DYNAMIC_MODULES_LOADED
 
     if DYNAMIC_MODULES_LOADED:
@@ -223,17 +201,15 @@ def getAnalyzerRunFunc(analyzer, task, timeout=120, retry: RetryPolicy | None = 
         return run_func(timeout, runWithFinalize, analyzer, chunk, task.metadata, task.pipelines)
 
     def inner(chunk):
-        # One retry layer only: transient failures of this chunk, here.
-        out = callWithRetry(
-            lambda: attempt(chunk), retry,
-            f"chunk [{chunk.event_start}, {chunk.event_stop}) of {chunk.file_path}")
-        records = _retryRecord("chunk", task, out, chunk=chunk)
-        if out.exception is None:
-            return DaskRunResult(out.value, [], chunk.nevents, records)
-        failure = ProcessingFailure.fromException(
-            "chunk", out.exception, metadata=task.metadata, output_name=task.output_name, chunk=chunk,
-            classification=out.classification, attempts=out.attempts)
-        return DaskRunResult(None, [failure], 0, records)
+        # One retry layer only: transient failures of this chunk, here; each
+        # attempt runs on a fresh copy of the analyzer (runWithFinalize).
+        try:
+            ret = callWithRetry(lambda: attempt(chunk), retries,
+                                f"chunk [{chunk.event_start}, {chunk.event_stop}) of {chunk.file_path}")
+        except Exception as e:  # noqa: BLE001 - returned to the driver
+            return DaskRunResult(None, [ProcessingFailure.fromException(
+                "chunk", e, metadata=task.metadata, output_name=task.output_name, chunk=chunk)], 0)
+        return DaskRunResult(ret, [], chunk.nevents)
 
     return inner
 
@@ -252,7 +228,6 @@ def dumpAndComplete(metadata, output_name, dask_result):
         CompletedTask(result, metadata, output_name),
         exceptions,
         dask_result.events_processed,
-        list(dask_result.retries),
     )
 
 
@@ -265,7 +240,7 @@ def processTask(
     max_sample_events=None,
     timeout=120,
     target_final_count=1,
-    retry=None,
+    retries=0,
 ):
     chunked = task.file_set.toChunked(chunk_size)
     n_events = chunked.chunked_events
@@ -283,7 +258,7 @@ def processTask(
 
     with dask.annotate(priority=0):
         task_futures = client.map(
-            getAnalyzerRunFunc(analyzer, task, timeout=timeout, retry=retry),
+            getAnalyzerRunFunc(analyzer, task, timeout=timeout, retries=retries),
             chunks,
             key=f"analyze--{task.metadata['dataset_name']}-{task.metadata['sample_name']}",
         )
@@ -315,7 +290,7 @@ def run(
     timeout=120,
     target_final_count=1,
     report: RunReport | None = None,
-    retry: RetryPolicy | None = None,
+    retries=0,
 ):
     report = report if report is not None else RunReport()
     tasks = {i: x for i, x in enumerate(tasks)}
@@ -346,7 +321,7 @@ def run(
         file_set.updateFromCache()
         needed_updates = file_set.getNeededUpdatesFuncs()
         futures = client.map(
-            getPrepFunc(task, retry),
+            getPrepFunc(task, retries),
             needed_updates,
             key=f"prep--{task.metadata['dataset_name']}-{task.metadata['sample_name']}",
         )
@@ -391,7 +366,7 @@ def run(
                 max_sample_events=max_sample_events,
                 timeout=timeout,
                 target_final_count=target_final_count,
-                retry=retry,
+                retries=retries,
             )
             handleTaskProcess(n_events, completion_tasks, analysis_tasks, merge_tasks, i)
 
@@ -423,9 +398,7 @@ def run(
                             "preparation", error, metadata=tasks[index].metadata,
                             output_name=tasks[index].output_name, file_path=path))
                     elif result is not None:
-                        info, failure, records = result
-                        for r in records:
-                            report.retries.append(r)
+                        info, failure = result
                         if failure is not None:
                             report.recordFailure(failure)
                         if info is not None:
@@ -444,7 +417,7 @@ def run(
                                 max_sample_events=max_sample_events,
                                 timeout=timeout,
                                 target_final_count=target_final_count,
-                                retry=retry,
+                                retries=retries,
                             )
                         )
                         handleTaskProcess(
@@ -463,8 +436,6 @@ def run(
                             output_name=task.output_name if task else None))
                         future.cancel()
                         continue
-                    for r in result.retries:
-                        report.retries.append(r)
                     for failure in result.maybe_exceptions:
                         report.recordFailure(failure)
                     ret = result.maybe_result
@@ -473,34 +444,18 @@ def run(
                         yield ret
 
                     future.cancel()
-                if report.abortRequested:
-                    # fail-fast: stop scheduling; outstanding work stays missing
-                    pending = [f for f in list(file_prep_task_mapping) + list(complete_task_mapping)]
-                    client.cancel(pending)
-                    return
                 # elif future in all_analysis_tasks:
                 #     ret = result.maybe_result
                 #     progress_bar.update(bar_events, advance=result.events_processed)
                 #     progress_bar.update(bar_chunks, advance=1)
 
 
-def runOnDaskWorkers(client, func, items, timeout=None):
-    """``Executor.runOnWorkers`` on Dask workers (one task per item, not
-    cached, never merged into results)."""
-    import time
-    import uuid
-
-    futures = [client.submit(func, item, pure=False, key=f"preflight-{uuid.uuid4().hex}") for item in items]
-    deadline = None if timeout is None else time.monotonic() + timeout
-    out = []
-    for f in futures:
-        try:
-            left = None if deadline is None else max(1.0, deadline - time.monotonic())
-            out.append((True, f.result(timeout=left)))
-        except Exception as e:  # noqa: BLE001 - reported by the caller (incl. timeouts)
-            out.append((False, e))
-    client.cancel(futures)
-    return out
+def runDaskSmoke(executor, analyzer, tasks, n_events, report, retries=0):
+    """``Executor.runSmoke`` on the executor's running cluster (no cluster
+    context, so the cluster stays up for the bulk run): chunks of
+    ``n_events``, one chunk per task."""
+    return run(executor.client, n_events, executor.reduction_factor, analyzer, tasks, max_sample_events=1,
+               timeout=executor.timeout, report=report, retries=retries)
 
 
 @define
@@ -520,8 +475,8 @@ class LocalDaskExecutor(Executor):
     target_final_count: int = 1
     timeout: int = 600
 
-    def runOnWorkers(self, func, items, timeout=None):
-        return runOnDaskWorkers(self.client, func, items, timeout)
+    def runSmoke(self, analyzer, tasks, n_events, report, retries=0):
+        return runDaskSmoke(self, analyzer, tasks, n_events, report, retries)
 
     def setup(self, needed_resources):
         configureDask()
@@ -535,7 +490,7 @@ class LocalDaskExecutor(Executor):
 
         self.client = Client(self.cluster)
 
-    def run(self, analyzer, tasks, max_sample_events=None, report=None, retry=None):
+    def run(self, analyzer, tasks, max_sample_events=None, report=None, retries=0):
         with self.cluster:
             yield from run(
                 self.client,
@@ -547,7 +502,7 @@ class LocalDaskExecutor(Executor):
                 timeout=self.timeout,
                 target_final_count=self.target_final_count,
                 report=report,
-                retry=retry,
+                retries=retries,
             )
 
 
@@ -572,7 +527,7 @@ class LPCCondorDask(Executor):
     client: Any = None
     target_final_count: int = 1
 
-    def run(self, analyzer, tasks, max_sample_events=None, report=None, retry=None):
+    def run(self, analyzer, tasks, max_sample_events=None, report=None, retries=0):
         with self.cluster:
             yield from run(
                 self.client,
@@ -584,13 +539,11 @@ class LPCCondorDask(Executor):
                 timeout=self.timeout,
                 target_final_count=self.target_final_count,
                 report=report,
-                retry=retry,
+                retries=retries,
             )
 
-    def runOnWorkers(self, func, items, timeout=None):
-        # Runs on the adaptive cluster's workers; with few queued tasks the
-        # cluster stays at its minimum size (min_workers).
-        return runOnDaskWorkers(self.client, func, items, timeout)
+    def runSmoke(self, analyzer, tasks, n_events, report, retries=0):
+        return runDaskSmoke(self, analyzer, tasks, n_events, report, retries)
 
     def setup(self, needed_resources):
         configureDask()

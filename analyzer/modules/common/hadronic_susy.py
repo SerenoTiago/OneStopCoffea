@@ -293,18 +293,6 @@ class BJetSelector(AnalyzerModule):
         columns[self.output_col] = jets[jets[tagger] > threshold]
         return columns, []
 
-    def preflight(self, metadata):
-        _, correction_name, wp_name = get_metadata_btag_info(
-            metadata, self.discriminator_col, self.working_point)
-        if not np.isfinite(self.getWP(metadata, correction_name, wp_name)):
-            raise RuntimeError(f"b-tag working point {correction_name}/{wp_name} is not finite")
-
-    def preflightSchema(self, metadata, fields):
-        tagger, _, _ = get_metadata_btag_info(metadata, self.discriminator_col, self.working_point)
-        if "Jet" in fields and tagger not in fields["Jet"]:
-            return [f"BJetSelector: b-tag discriminator Jet.{tagger} not in the input"]
-        return []
-
     def getWP(self, metadata, correction_name, wp_name):
         file_path = metadata["era"]["btag_scale_factors"]["file"]
         key = (file_path, correction_name, wp_name)

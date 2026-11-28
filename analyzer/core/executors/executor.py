@@ -28,24 +28,20 @@ class Executor(abc.ABC):
 
     @abc.abstractmethod
     def run(self, analyzer, tasks: list[ExecutionTask], max_sample_events=None, report=None,
-            retry=None):
+            retries=0):
         """Yield ``CompletedTask``s.  Every failed unit of work (file
         preparation, chunk, task) must be recorded in ``report``
         (``analyzer.core.run_report.RunReport``) instead of being dropped
-        silently.  ``retry`` (``analyzer.core.retry.RetryPolicy``): transient
-        failures are retried per chunk / file, nowhere else."""
+        silently.  ``retries``: transient failures are retried per chunk /
+        file (``analyzer.core.retry.callWithRetry``), nowhere else."""
 
-    def runOnWorkers(self, func, items, timeout=None):
-        """Run ``func(item)`` where the analysis work runs (validation /
-        canaries).  Returns ``[(ok, value_or_exception), ...]``.  Default:
-        in this process (the immediate executor's workers)."""
-        out = []
-        for item in items:
-            try:
-                out.append((True, func(item)))
-            except Exception as e:  # noqa: BLE001 - reported by the caller
-                out.append((False, e))
-        return out
+    def runSmoke(self, analyzer, tasks, n_events, report, retries=0):
+        """Process about ``n_events`` of each task through the ordinary
+        runtime path, where the bulk work runs (after ``setup``), for
+        ``running.runSmokeChunks``; the caller discards the results.
+        Default: ``run`` limited to ``n_events``."""
+        return self.run(analyzer, tasks, max_sample_events=n_events, report=report,
+                        **({"retries": retries} if retries else {}))
 
     def setup(self, needed_resources): ...
 

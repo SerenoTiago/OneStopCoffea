@@ -31,13 +31,15 @@ set) or ``unknown`` (the expected inputs cannot be established).
   processed-subset denominator;
 * ``strict``: every consumed and every expected sample must be complete,
   checked before any normalization; otherwise ``CompletenessError``;
-* ``diagnostic``: never extrapolates collision data (observed counts kept);
-  incomplete MC follows the explicitly chosen ``mc_policy``; every merged
-  dataset is labelled with its completeness.  Incomplete, missing, unknown or
-  unexpected samples are allowed, but ``overlapping`` and ``inconsistent``
-  ones (``INTEGRITY_FAILURES``: duplicate or overlapping ranges, including
-  across replicas, out-of-range provenance, contradictory metadata) are
-  refused as in strict mode.
+* ``diagnostic`` (never a final physics product): collision data keeps its
+  observed counts (never extrapolated); incomplete MC is normalized over its
+  processed subset, i.e. extrapolated to the full sample; every incomplete
+  sample is warned about and every merged sample and dataset is labelled with
+  its completeness.  Incomplete, missing, unknown or unexpected samples are
+  allowed, but ``overlapping`` and ``inconsistent`` ones
+  (``INTEGRITY_FAILURES``: duplicate or overlapping ranges, including across
+  replicas, out-of-range provenance, contradictory metadata) are refused as
+  in strict mode.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ from typing import Literal
 from attrs import asdict, define, field
 
 from analyzer.core.exceptions import ResultIntegrityError
-from analyzer.core.run_report import _length, _merge, _overlapping_pairs, _subtract
+from analyzer.utils import intervals
 
 logger = logging.getLogger("analyzer.core")
 
@@ -59,7 +61,6 @@ STATUSES = ("complete", "incomplete", "overlapping", "inconsistent", "missing", 
 # Corrupted or contradictory provenance: never consumed, not even by the
 # diagnostic policy (it would double count events or use invalid ranges).
 INTEGRITY_FAILURES = ("overlapping", "inconsistent")
-MC_POLICIES = ("subset_extrapolated", "full_sample_denominator", "unnormalized")
 
 
 class CompletenessError(ResultIntegrityError):
@@ -105,6 +106,30 @@ def _matches_require(dataset, sample, require):
     )
 
 
+def collectExpected(out: ExpectedCoverage, entries) -> ExpectedCoverage:
+    """Add ``(ExpectedSample, source)`` entries matching ``out.require`` to
+    ``out``.  A sample defined differently by two sources is an error, and
+    so is a required pattern that matches no sample."""
+    require, used = out.require, set()
+    for exp, source in entries:
+        ds, sn = exp.dataset_name, exp.sample_name
+        if not _matches_require(ds, sn, require):
+            continue
+        if require is not None:
+            used.update(p for p in require if _matches_require(ds, sn, [p]))
+        prev = out.samples.get((ds, sn))
+        if prev is None:
+            out.samples[(ds, sn)] = exp
+        elif (prev.files, prev.n_events, prev.file_nevents) != (exp.files, exp.n_events, exp.file_nevents):
+            raise CompletenessError(f"{ds}/{sn}: conflicting expected inputs in {prev.source_configs} and {source}")
+        else:
+            prev.source_configs.append(str(source))
+    unused = [p for p in require or () if p not in used]
+    if unused:
+        raise CompletenessError(f"required pattern(s) {unused} match no sample of {out.configs}")
+    return out
+
+
 def expectedFromAnalyses(config_paths, require=None) -> ExpectedCoverage:
     """Expected samples and input files of the analysis configurations
     (their event collections), optionally restricted to ``require``
@@ -113,40 +138,25 @@ def expectedFromAnalyses(config_paths, require=None) -> ExpectedCoverage:
     from analyzer.core.analysis import loadAnalysis
     from analyzer.core.running import getRepos, getMatchedCollections
 
-    out = ExpectedCoverage(configs=[str(c) for c in config_paths], require=require)
-    used = set()
-    for cfg in config_paths:
-        analysis = loadAnalysis(str(cfg))
-        dataset_repo, _ = getRepos(analysis.extra_dataset_paths, analysis.extra_era_paths)
-        for dataset_name in getMatchedCollections(dataset_repo, analysis.event_collections):
-            dataset = dataset_repo[dataset_name]
-            for sample in dataset:
-                if not _matches_require(dataset_name, sample.name, require):
-                    continue
-                if require is not None:
-                    used.update(p for p in require if _matches_require(dataset_name, sample.name, [p]))
-                key = (dataset_name, sample.name)
-                try:
-                    fs = sample.source.getFileSet(location_priorities=analysis.location_priorities)
-                    files, err = sorted({logicalFileId(f) for f in fs.files}), None
-                except Exception as e:  # noqa: BLE001 - recorded as unknown coverage
-                    files, err = None, f"{type(e).__name__}: {e}"
-                st = getattr(dataset, "sample_type", None)
-                exp = ExpectedSample(dataset_name, sample.name, getattr(st, "value", st), sample.n_events,
-                                     files, err, [str(cfg)])
-                prev = out.samples.get(key)
-                if prev is not None:
-                    if (prev.files, prev.n_events) != (exp.files, exp.n_events):
-                        raise CompletenessError(
-                            f"{dataset_name}/{sample.name}: inconsistent definitions in {prev.source_configs} and {cfg}")
-                    prev.source_configs.append(str(cfg))
-                else:
-                    out.samples[key] = exp
-    if require is not None:
-        unused = [p for p in require if p not in used]
-        if unused:
-            raise CompletenessError(f"required pattern(s) {unused} match no sample of {out.configs}")
-    return out
+    def entries():
+        for cfg in config_paths:
+            analysis = loadAnalysis(str(cfg))
+            dataset_repo, _ = getRepos(analysis.extra_dataset_paths, analysis.extra_era_paths)
+            for dataset_name in getMatchedCollections(dataset_repo, analysis.event_collections):
+                dataset = dataset_repo[dataset_name]
+                for sample in dataset:
+                    if not _matches_require(dataset_name, sample.name, require):
+                        continue  # not queried
+                    try:
+                        fs = sample.source.getFileSet(location_priorities=analysis.location_priorities)
+                        files, err = sorted({logicalFileId(f) for f in fs.files}), None
+                    except Exception as e:  # noqa: BLE001 - recorded as unknown coverage
+                        files, err = None, f"{type(e).__name__}: {e}"
+                    st = getattr(dataset, "sample_type", None)
+                    yield ExpectedSample(dataset_name, sample.name, getattr(st, "value", st), sample.n_events,
+                                         files, err, [str(cfg)]), cfg
+
+    return collectExpected(ExpectedCoverage(configs=[str(c) for c in config_paths], require=require), entries())
 
 
 # ------------------------------------------------------------ observed
@@ -158,41 +168,34 @@ class _Contribution:
     files: dict[str, tuple[int | None, list[tuple[int, int]], str]]  # logical -> (nevents, ranges, physical)
 
 
-def _contribution(label, sample_group):
-    meta = sample_group.metadata
-    prov = sample_group.results.get("_provenance")
-    files = {}
-    if prov is not None:
+def observeResults(results, label="merged"):
+    """Sample key -> list of contributions from a (merged) ResultGroup."""
+    from analyzer.utils.structure_tools import globWithMeta
+
+    out = {}
+    for prov, meta in globWithMeta(results, ["*", "*", "_provenance"]):
+        files = {}
         for path, info in prov.file_set.files.items():
             lid = logicalFileId(path)
             nev, ranges, phys = files.get(lid, (info.nevents, [], path))
             if nev != info.nevents:
                 nev = None if nev is None else -1  # replicas with different counts
             files[lid] = (nev, ranges + sorted(info.chunks or ()), phys)
-    return _Contribution(label, meta.get("n_events"), meta.get("sample_type"), files), prov is not None
-
-
-def observeResults(results, label="merged"):
-    """Sample key -> list of contributions from a (merged) ResultGroup."""
-    out = {}
-    for ds_name, ds in results.results.items():
-        if not hasattr(ds, "results"):
-            continue
-        for s_name, s in ds.results.items():
-            if not hasattr(s, "results") or "_provenance" not in s.results:
-                continue
-            c, _ = _contribution(label, s)
-            out.setdefault((ds_name, s_name), []).append(c)
+        out.setdefault((meta["dataset_name"], meta["sample_name"]), []).append(
+            _Contribution(label, meta.get("n_events"), meta.get("sample_type"), files))
     return out
 
 
 def observePaths(paths):
     """Like ``observeResults`` but per result file (peek headers only), so
-    duplicated or overlapping files are attributed rather than rejected."""
+    duplicated or overlapping files are attributed rather than rejected.
+    Paths are expanded like ``loadResults`` (globs; a path given twice is
+    read once); distinct copies of a result are still detected."""
     from analyzer.core.results import ResultGroup
+    from analyzer.utils.file_tools import iterPaths
 
     out = {}
-    for p in paths:
+    for p in dict.fromkeys(map(str, iterPaths([str(x) for x in paths]))):
         with open(p, "rb") as f:
             peek = ResultGroup.peekBytes(f.read())
         for key, cs in observeResults(peek, label=str(p)).items():
@@ -338,7 +341,7 @@ def evaluateCompleteness(observed, expected: ExpectedCoverage | None = None, exc
         known_counts = True
         for lid, f in sorted(files.items()):
             ranges = [r for r, _ in f["ranges"]]
-            pairs = _overlapping_pairs(ranges)
+            pairs = intervals.overlappingPairs(ranges)
             if pairs:
                 flags.add("overlapping")
                 rec.overlaps += [(lid, a, b) for a, b in pairs[:10]]
@@ -354,14 +357,11 @@ def evaluateCompleteness(observed, expected: ExpectedCoverage | None = None, exc
                 flags.add("inconsistent")
                 rec.issues.append(f"{lid}: provenance has {n} entries, the snapshot {want}")
             total_nevents += n
-            done = _merge(ranges)
-            outside = _subtract(done, [(0, n)])
+            inside, outside, missing = intervals.coverage(ranges, [(0, n)])
             if outside:
                 flags.add("inconsistent")
                 rec.out_of_range[lid] = outside
-            inside = _subtract(done, outside)
-            rec.processed_events += _length(inside)
-            missing = _subtract([(0, n)], inside)
+            rec.processed_events += intervals.length(inside)
             if missing:
                 rec.incomplete_files[lid] = missing
         if exp is not None and exp.files is not None:
@@ -384,7 +384,7 @@ def evaluateCompleteness(observed, expected: ExpectedCoverage | None = None, exc
         if rec.incomplete_files:
             rec.issues.append(
                 f"{len(rec.incomplete_files)} file(s) partially processed, "
-                f"{sum(_length(v) for v in rec.incomplete_files.values())} entries missing")
+                f"{sum(intervals.length(v) for v in rec.incomplete_files.values())} entries missing")
         if rec.out_of_range:
             rec.issues.insert(0, f"entry ranges beyond the file event count in {len(rec.out_of_range)} file(s)")
         if rec.overlaps:
@@ -411,22 +411,11 @@ def evaluateCompleteness(observed, expected: ExpectedCoverage | None = None, exc
 class CompletenessPolicy:
     """How ``mergeAndScale`` treats completeness (see module docstring).
 
-    ``analysis_configs`` and ``require`` define the expected coverage
-    (``expectedFromAnalyses``); ``mc_policy`` is mandatory in ``diagnostic``
-    mode:
-
-    * ``subset_extrapolated``: the existing denominators over the processed
-      subset (event count or generator-weight sums), i.e. an extrapolation of
-      the processed subset to the full sample;
-    * ``full_sample_denominator``: the processed subset's contribution under
-      full-sample normalization, ``lumi * x_sec / n_events``; only for
-      ``mc_normalization: unit`` (the full-sample generator-weight sums are
-      not known for an incomplete sample);
-    * ``unnormalized``: no MC scaling (weighted processed yields).
-    """
+    ``analysis_configs`` (current dataset definitions) or
+    ``expected_snapshots`` (frozen at production), and ``require``, define the
+    expected coverage."""
 
     mode: Literal["legacy", "strict", "diagnostic"] = "legacy"
-    mc_policy: Literal["subset_extrapolated", "full_sample_denominator", "unnormalized"] | None = None
     analysis_configs: list[str] = field(factory=list)
     require: list[str] | None = None
     # Expected inputs frozen at production time (analyzer.core.snapshot);
@@ -436,12 +425,6 @@ class CompletenessPolicy:
     def __attrs_post_init__(self):
         if self.mode not in ("legacy", "strict", "diagnostic"):
             raise ValueError(f"unknown completeness mode {self.mode!r}")
-        if self.mc_policy is not None and self.mc_policy not in MC_POLICIES:
-            raise ValueError(f"unknown mc_policy {self.mc_policy!r}, expected one of {MC_POLICIES}")
-        if self.mode == "diagnostic" and self.mc_policy is None:
-            raise ValueError("diagnostic completeness mode needs an explicit mc_policy")
-        if self.mode != "diagnostic" and self.mc_policy is not None:
-            raise ValueError("mc_policy is only meaningful in diagnostic mode")
         if self.analysis_configs and self.expected_snapshots:
             raise ValueError("give either analysis_configs (live dataset definitions) or "
                              "expected_snapshots (frozen production inputs), not both")
@@ -460,3 +443,18 @@ class CompletenessPolicy:
 
     def evaluateResults(self, results, exclude=None) -> CompletenessReport:
         return evaluateCompleteness(observeResults(results), self.expected(), exclude)
+
+    def check(self, evaluation: CompletenessReport, consumed=(), context="results"):
+        """Refuse inputs before anything is normalized or written: any
+        consumed sample the evaluation does not cover (a precomputed
+        evaluation cannot authorize other inputs) and integrity failures; in
+        strict mode also any sample that is not complete."""
+        if self.mode == "legacy":
+            return
+        uncovered = [f"{d}/{s}" for d, s in consumed if evaluation.get(d, s) is None]
+        if uncovered:
+            raise CompletenessError(f"{context}: consumed sample(s) {uncovered[:20]} not covered by the "
+                                    "completeness evaluation")
+        evaluation.raiseIfInvalid(context)
+        if self.mode == "strict":
+            evaluation.raiseIfIncomplete(context)
