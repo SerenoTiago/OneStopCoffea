@@ -11,7 +11,6 @@ import pytest
 from analyzer.core.columns import Column
 from analyzer.core.era import EraRepo
 from analyzer.modules.common.jet_calibration import (
-    CALIBRATION_FIELDS,
     NominalJetCalibration,
     jec_keys,
     load_corrections,
@@ -67,6 +66,31 @@ def _ev(corr, **kw):
     return float(corr.evaluate(*(kw[i.name] for i in corr.inputs)))
 
 
+def f32(x):
+    return float(np.float32(x))
+
+
+def _expect(src, data=False, rho=20.0, event=12345, run=383323, gen_pt=-1.0):
+    """Independent reference for one jet (direct correctionlib calls): raw
+    recovery, compound JEC at the raw pT, MC resolution / SF at the JEC pT,
+    JERSmear (non-positive factors reset to 1), final pt and mass."""
+    src = {**JET, **src}
+    pt_raw = f32(src["pt"]) * (1 - f32(src["rawFactor"]))
+    mass_raw = f32(src["mass"]) * (1 - f32(src["rawFactor"]))
+    eta = f32(src["eta"])
+    f = _ev(CS.compound[(K_DATA if data else K_MC)["compound"]], JetA=f32(src["area"]), JetEta=eta,
+            JetPt=pt_raw, Rho=rho, JetPhi=f32(src["phi"]), run=float(run))
+    out = dict(pt_raw=pt_raw, f=f, pt_jec=pt_raw * f, jer=1.0)
+    if not data:
+        out["res"] = _ev(CS[K_MC["res"]], JetEta=eta, JetPt=out["pt_jec"], Rho=rho)
+        out["sf"] = _ev(CS[K_MC["sf"]], JetEta=eta, JetPt=out["pt_jec"])
+        jer = _ev(SMEAR, JetPt=out["pt_jec"], JetEta=eta, GenPt=gen_pt, Rho=rho, EventID=event,
+                  JER=out["res"], JERSF=out["sf"])
+        out["jer"] = 1.0 if jer <= 0 else jer
+    out["pt"], out["mass"] = out["pt_jec"] * out["jer"], mass_raw * f * out["jer"]
+    return out
+
+
 # ------------------------------------------------------------- payloads
 def test_pinned_payloads_and_signatures():
     assert "/2026-07-16/" in JC["files"]["AK4"]
@@ -97,18 +121,14 @@ def _md5_mismatch(tmp_path):
 
 # ------------------------------------------------------------------ JEC
 def test_raw_recovery_and_direct_correctionlib_mc():
-    out = _calib(_jets([[dict(), dict(pt=25.0, eta=-2.8, phi=-2.0, mass=3.0, rawFactor=-0.05, area=0.48)]]))
-    for j, src in zip(ak.to_list(out[0]), [JET, {**JET, **dict(pt=25.0, eta=-2.8, phi=-2.0, mass=3.0, rawFactor=-0.05, area=0.48)}]):
-        f32 = lambda x: float(np.float32(x))  # noqa: E731
-        pt_raw = f32(src["pt"]) * (1 - f32(src["rawFactor"]))
-        assert np.isclose(j["pt_raw"], pt_raw)
-        assert np.isclose(j["mass_raw"], f32(src["mass"]) * (1 - f32(src["rawFactor"])))
-        f = _ev(CS.compound[K_MC["compound"]], JetA=f32(src["area"]), JetEta=f32(src["eta"]),
-                JetPt=pt_raw, Rho=20.0, JetPhi=f32(src["phi"]))
-        assert np.isclose(j["jecFactor"], f) and np.isclose(j["pt_jec"], pt_raw * f)
-        assert np.isclose(j["pt_nano"], f32(src["pt"]))
+    srcs = [dict(), dict(pt=25.0, eta=-2.8, phi=-2.0, mass=3.0, rawFactor=-0.05, area=0.48)]
+    out = _calib(_jets([srcs]))
+    for j, src in zip(ak.to_list(out[0]), srcs):
+        e = _expect(src)
+        assert j["pt_raw"] == pytest.approx(e["pt_raw"], rel=1e-12)
+        assert j["pt"] == pytest.approx(e["pt"], rel=1e-12) and j["mass"] == pytest.approx(e["mass"], rel=1e-12)
         # fields preserved
-        assert j["jetId"] == 6 and np.isclose(j["eta"], f32(src["eta"]))
+        assert j["jetId"] == 6 and np.isclose(j["eta"], f32({**JET, **src}["eta"]))
 
 
 def test_compound_equals_sequential_and_l1_is_unity():
@@ -140,7 +160,8 @@ def test_data_residual_is_run_dependent_with_interval_boundaries():
     jets = _jets([[dict()]])
     o1 = ak.to_list(_calib(jets, data=True, run=380252)[0])[0]
     o2 = ak.to_list(_calib(jets, data=True, run=380253)[0])[0]
-    assert o1["jecFactor"] != o2["jecFactor"]
+    assert o1["pt"] != o2["pt"]
+    assert o2["pt"] == pytest.approx(_expect({}, data=True, run=380253)["pt"], rel=1e-12)
     with pytest.raises(Exception):
         _calib(jets, data=True, run=387122)  # outside the residual intervals: error
     with pytest.raises(Exception):
@@ -148,15 +169,22 @@ def test_data_residual_is_run_dependent_with_interval_boundaries():
 
 
 def test_data_is_not_smeared():
-    out = ak.to_list(_calib(_jets([[dict(), dict(pt=300.0)]]), data=True)[0])
-    for j in out:
-        assert j["jerFactor"] == 1.0 and j["pt"] == j["pt_jec"] and j["jerGenIdx"] == -1
+    srcs = [dict(), dict(pt=300.0)]
+    out = ak.to_list(_calib(_jets([srcs]), data=True)[0])
+    for j, src in zip(out, srcs):
+        e = _expect(src, data=True)
+        assert j["pt"] == pytest.approx(e["pt_jec"], rel=1e-12)  # JEC only
+        assert j["mass"] == pytest.approx(e["mass"], rel=1e-12)
 
 
 def test_phi_rounding_is_clamped_and_malformed_inputs_are_nan():
     out = ak.to_list(_calib(_jets([[dict(phi=3.1416016), dict(phi=3.14159),
                                     dict(eta=5.3), dict(eta=np.nan), dict(rawFactor=1.0)]]))[0])
-    assert np.isclose(out[0]["jecFactor"], out[1]["jecFactor"]) and out[0]["jecFactor"] != 1.0
+    edge = _ev(CS.compound[K_MC["compound"]], JetA=f32(0.5), JetEta=f32(0.5), JetPt=f32(60.0) * (1 - f32(0.1)),
+               Rho=20.0, JetPhi=np.nextafter(3.1416, -np.inf))
+    data = ak.to_list(_calib(_jets([[dict(phi=3.1416016), dict(phi=3.14159)]]), data=True)[0])
+    assert np.isclose(data[0]["pt"] / data[0]["pt_raw"], data[1]["pt"] / data[1]["pt_raw"])
+    assert edge != 1.0 and np.isfinite(out[0]["pt"]) and np.isfinite(out[1]["pt"])  # clamped into the edge bin
     for j in out[2:]:
         assert np.isnan(j["pt"])  # rejected later by the bad-jet veto safeguard
 
@@ -164,26 +192,30 @@ def test_phi_rounding_is_clamped_and_malformed_inputs_are_nan():
 def test_empty_collections():
     out = _calib(_jets([[], []]))
     assert ak.to_list(ak.num(out.pt)) == [0, 0]
-    assert set(CALIBRATION_FIELDS) <= set(out.fields)
+    assert "pt_raw" in out.fields
     out = _calib(_jets([[], []]), data=True)
     assert ak.to_list(ak.num(out.pt)) == [0, 0]
 
 
 # ------------------------------------------------------------------ JER
 def test_resolution_and_sf_evaluated_at_jec_pt_and_mass_scaled_consistently():
-    j = ak.to_list(_calib(_jets([[dict(pt=80.0, eta=1.2)]]))[0])[0]
-    assert np.isclose(j["jerResolution"], _ev(CS[K_MC["res"]], JetEta=j["eta"], JetPt=j["pt_jec"], Rho=20.0))
-    assert np.isclose(j["jerSF"], _ev(CS[K_MC["sf"]], JetEta=j["eta"], JetPt=j["pt_jec"]))
-    assert np.isclose(j["pt"], j["pt_jec"] * j["jerFactor"])
-    assert np.isclose(j["mass"], j["mass_jec"] * j["jerFactor"])
-    assert np.isclose(j["mass"] / j["pt"], j["mass_nano"] / j["pt_nano"], rtol=1e-6)
+    src = dict(pt=80.0, eta=1.2)
+    j = ak.to_list(_calib(_jets([[src]]))[0])[0]
+    e = _expect(src)  # resolution and SF at pt_jec, unmatched JERSmear
+    assert e["jer"] != 1.0
+    assert j["pt"] == pytest.approx(e["pt"], rel=1e-12) and j["mass"] == pytest.approx(e["mass"], rel=1e-12)
+    assert np.isclose(j["mass"] / j["pt"], f32(8.0) / f32(80.0), rtol=1e-6)
+
+
+def _match(gen, src=None):
+    e = _expect(src or {})
+    jets = ak.zip({"pt": [[e["pt_jec"]]] * len(gen), "eta": [[f32(0.5)]] * len(gen), "phi": [[f32(0.3)]] * len(gen)})
+    return ak.to_list(match_gen_jets(jets, gen, ak.Array([[e["res"]]] * len(gen))))
 
 
 def test_generator_matching_conditions():
-    jets = _jets([[dict()]] * 5)
-    pt_jec = ak.to_list(_calib(jets)[0])[0]["pt_jec"]
-    res = ak.to_list(_calib(jets)[0])[0]["jerResolution"]
-    tol = 3 * res * pt_jec
+    e = _expect({})
+    pt_jec, tol = e["pt_jec"], 3 * e["res"] * e["pt_jec"]
     gen = _gen([
         [dict(pt=pt_jec, eta=0.5, phi=0.3 + 0.19)],                     # dR 0.19: match
         [dict(pt=pt_jec, eta=0.5, phi=0.3 + 0.21)],                     # dR 0.21: no
@@ -191,10 +223,12 @@ def test_generator_matching_conditions():
         [dict(pt=pt_jec, eta=0.5, phi=0.4), dict(pt=pt_jec, eta=0.5, phi=0.35)],  # closest dR
         [],                                                             # no gen jets
     ])
-    out = ak.to_list(_calib(jets, gen))
-    assert [o[0]["jerGenIdx"] for o in out] == [0, -1, -1, 1, -1]
-    assert out[0][0]["jerGenPt"] == pytest.approx(pt_jec, rel=1e-6)
-    assert all(o[0]["jerGenPt"] == -1 for o in out[1:3] + out[4:])
+    assert [o[0] for o in _match(gen)] == [0, -1, -1, 1, -1]
+    # end to end: the matched gen pT enters JERSmear, unmatched jets use GenPt = -1
+    out = ak.to_list(_calib(_jets([[dict()]] * 5), gen))
+    gpt = [float(np.float32(pt_jec)), None, None, float(np.float32(pt_jec)), None]
+    for o, g in zip(out, gpt):
+        assert o[0]["pt"] == pytest.approx(_expect({}, gen_pt=-1.0 if g is None else g)["pt"], rel=1e-9)
 
 
 def test_stale_genjetidx_is_not_used():
@@ -202,22 +236,21 @@ def test_stale_genjetidx_is_not_used():
     # JERC conditions does not create a match; -1 never selects the last jet.
     jets = _jets([[dict(genJetIdx=0)], [dict(genJetIdx=-1)]], genJetIdx=0)
     gen = _gen([[dict(pt=60.0, eta=0.5, phi=0.65)], [dict(pt=10.0, eta=3.0, phi=0.3)]])
-    out = ak.to_list(_calib(jets, gen))
-    assert [o[0]["jerGenIdx"] for o in out] == [-1, -1]
+    assert [o[0] for o in _match(gen)] == [-1, -1]
+    for o in ak.to_list(_calib(jets, gen)):
+        assert o[0]["pt"] == pytest.approx(_expect({})["pt"], rel=1e-12)  # unmatched smearing
 
 
 def test_matched_and_unmatched_smearing_against_direct_evaluation():
     jets = _jets([[dict()], [dict()]])
-    base = ak.to_list(_calib(jets)[0])[0]
-    gen = _gen([[dict(pt=base["pt_jec"] * 0.97, eta=0.5, phi=0.3)], []])
+    base = _expect({}, event=777)
+    gen_pt = float(np.float32(base["pt_jec"] * 0.97))
+    gen = _gen([[dict(pt=gen_pt, eta=0.5, phi=0.3)], []])
     out = ak.to_list(_calib(jets, gen, event=777))
     m, u = out[0][0], out[1][0]
-    assert m["jerGenIdx"] == 0
-    expect = 1 + (m["jerSF"] - 1) * (m["pt_jec"] - m["jerGenPt"]) / m["pt_jec"]
-    assert np.isclose(m["jerFactor"], expect)
-    direct = _ev(SMEAR, JetPt=u["pt_jec"], JetEta=u["eta"], GenPt=-1.0, Rho=20.0, EventID=777,
-                 JER=u["jerResolution"], JERSF=u["jerSF"])
-    assert np.isclose(u["jerFactor"], direct)
+    hybrid = 1 + (base["sf"] - 1) * (base["pt_jec"] - gen_pt) / base["pt_jec"]
+    assert m["pt"] == pytest.approx(base["pt_jec"] * hybrid, rel=1e-9)  # matched: scaling
+    assert u["pt"] == pytest.approx(base["pt"], rel=1e-12)  # unmatched: stochastic, GenPt = -1
 
 
 def test_sf_below_unity_and_nonpositive_factors():
@@ -282,7 +315,7 @@ def test_threshold_migration_and_ordering_use_calibrated_pt():
     # consumers sort by the (calibrated) pt and the array order is unchanged.
     jets = _jets([[dict(pt=31.0, rawFactor=0.3, eta=0.1), dict(pt=30.5, rawFactor=-0.05, eta=2.0)]])
     out = _calib(jets)
-    assert ak.to_list(out.pt_nano)[0] == pytest.approx([31.0, 30.5])
+    assert ak.to_list(out.pt_raw)[0] == pytest.approx([f32(31.0) * (1 - f32(0.3)), f32(30.5) * (1 - f32(-0.05))])
     lead = leading_jet(out)
     assert lead.pt[0] == max(ak.to_list(out.pt)[0])
     assert ak.to_list(out.jetId)[0] == [6, 6]

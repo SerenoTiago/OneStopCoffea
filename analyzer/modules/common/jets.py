@@ -66,19 +66,16 @@ JVM_MAX_EM_FRACTION = 0.9
 # than this tolerance beyond +-pi is treated as malformed.
 JVM_PHI_EDGE_TOLERANCE = 1e-3
 
-_CORRECTION_CACHE: dict = {}
-
-
 def load_correction(path, name):
-    """Return ``CorrectionSet.from_file(path)[name]``, cached per process.
+    """Return ``CorrectionSet.from_file(path)[name]`` from the per-process
+    correction cache (``jet_calibration.load_corrections``).
 
     Raises if the file or the correction is missing: there is deliberately
     no fallback.
     """
-    key = (path, name)
-    if key not in _CORRECTION_CACHE:
-        _CORRECTION_CACHE[key] = correctionlib.CorrectionSet.from_file(path)[name]
-    return _CORRECTION_CACHE[key]
+    from .jet_calibration import load_corrections
+
+    return load_corrections(path)[name]
 
 
 def check_jet_id_signature(corr):
@@ -1278,9 +1275,6 @@ class JetID(AnalyzerModule):
             load_correction(info["file"], info["tight"]),
             load_correction(info["file"], info["tight_lep_veto"]),
         )
-
-    def preloadForMeta(self, metadata):
-        self.getOfficialCorrections(metadata)
 
     def inputs(self, metadata):
         return [self.input_col]

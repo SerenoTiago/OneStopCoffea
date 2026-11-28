@@ -6,18 +6,17 @@ objects: &objects
   # of the jets (NominalJetCalibration); Type-1 PUPPI MET recomputed from raw
   # PUPPI MET with the same JEC on the muon-subtracted Jet + CorrT1METJet
   # collections (Type1PuppiMET), CMSSW production convention: the full jet's
-  # factor scales the muon-subtracted raw momentum (jec_evaluation: full_jet;
-  # the JERC worked example's muon_subtracted mode is the alternative).
+  # factor scales the muon-subtracted raw momentum (provisional pending
+  # JERC clarification; the JERC worked example evaluates it at the
+  # muon-subtracted pT).
   # MET receives JEC propagation only (no JER).
   # PuppiMET.pt/phi_nano keep the stored NanoAOD values; PFMET and CaloMET
-  # are unchanged.  The two switches must agree (a mismatch raises); set both
-  # to false to reproduce the stored NanoAOD calibration.
+  # are unchanged.  Type1PuppiMET follows NominalJetCalibration (no switches of
+  # its own); enabled: false reproduces the stored NanoAOD calibration.
   - module_name: NominalJetCalibration
     enabled: true
 
   - module_name: Type1PuppiMET
-    enabled: true
-    jec_evaluation: full_jet
 
   - module_name: JetID
     input_col: Jet

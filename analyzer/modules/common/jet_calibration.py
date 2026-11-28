@@ -20,9 +20,9 @@ Implementation (this module), per jet:
    new momentum rather than taken from ``Jet_genJetIdx``; factor from
    ``JERSmear(JetPt=pt_jec, JetEta, GenPt (or -1), Rho, EventID=event, JER,
    JERSF)``; finite non-positive factors reset to 1 (counted);
-4. ``pt``/``mass`` are replaced by the calibrated values; the inputs and
-   every intermediate quantity are kept as extra fields (see
-   ``CALIBRATION_FIELDS``).  The jet array is not reordered, so index-based
+4. ``pt``/``mass`` are replaced by the calibrated values; ``pt_raw`` is kept
+   as an extra field (the input of ``Type1PuppiMET``, which also tells it
+   that the jets were recalibrated).  The jet array is not reordered, so index-based
    associations (``Electron_jetIdx``, ``genJetIdx``, ...) stay valid;
    consumers that need ordering sort by ``pt`` themselves.  Energy
    fractions, multiplicities, eta, phi and b-tag scores are untouched.
@@ -41,9 +41,10 @@ Type-1 MET (2026-11-27, ``type1_met.Type1PuppiMET``): the stored NanoAOD
 Type-1 PUPPI MET was computed with the production JEC, so whenever this
 module recalibrates the jets it also marks ``PuppiMET`` as superseded: the
 stored ``pt``/``phi`` are moved to ``pt_nano``/``phi_nano`` and removed.
-``Type1PuppiMET`` (next in every pipeline) recomputes them from raw PUPPI MET
-with the same JEC; without it, any use of ``PuppiMET.pt`` fails explicitly
-instead of silently pairing new jets with the old MET.
+``Type1PuppiMET`` (next in every pipeline, no switches of its own) recomputes
+them from raw PUPPI MET with the same JEC whenever the jets were
+recalibrated; without it, any use of ``PuppiMET.pt`` fails explicitly instead
+of silently pairing new jets with the old MET.
 """
 
 from __future__ import annotations
@@ -60,24 +61,6 @@ from analyzer.core.analysis_modules import AnalyzerModule
 from analyzer.core.columns import Column
 
 logger = logging.getLogger("analyzer.modules")
-
-# Fields added to the calibrated jets (inputs and intermediates, for MET
-# propagation and variations).
-CALIBRATION_FIELDS = (
-    "pt_nano",  # stored NanoAOD pt (embedded JEC)
-    "mass_nano",
-    "pt_raw",
-    "mass_raw",
-    "jecFactor",  # full L1L2L3(Res) factor w.r.t. raw
-    "jecL1Factor",  # L1FastJet factor alone (Type-1 MET)
-    "pt_jec",
-    "mass_jec",
-    "jerResolution",  # relative pT resolution at pt_jec
-    "jerSF",  # nominal JER scale factor at pt_jec
-    "jerGenIdx",  # index into GenJet of the JER match, -1 if none
-    "jerGenPt",  # matched GenJet pt, -1 if none (JERSmear GenPt input)
-    "jerFactor",  # applied smearing factor (1 for data)
-)
 
 # Payload phi domain of L2Relative (edges are +-3.1416, not +-pi).  NanoAOD
 # stores phi with reduced precision (e.g. +-3.1416016), which falls in the
@@ -255,11 +238,12 @@ class NominalJetCalibration(AnalyzerModule):
     jets; see the module docstring.
 
     ``enabled`` (default False) is the switch: when False the jets (and MET)
-    are passed through unchanged.  When enabled it must be followed by an
-    enabled ``Type1PuppiMET`` (see the module docstring: ``met_col`` is marked
+    are passed through unchanged.  When enabled it must be followed by
+    ``Type1PuppiMET`` (see the module docstring: ``met_col`` is marked
     superseded).  ``fastsim`` must be True for FastSim samples (jets and MET
     left unchanged); it is cross-checked against the NN-refinement branch
-    ``pt_unrefined``.
+    ``pt_unrefined``.  The JER generator match uses the CMSSW constants
+    (``match_gen_jets`` defaults).
     """
 
     input_col: Column = field(factory=lambda: Column("Jet"))
@@ -269,8 +253,6 @@ class NominalJetCalibration(AnalyzerModule):
     enabled: bool = False
     fastsim: bool = False
     jet_type: str = "AK4"
-    dr_max: float = 0.2
-    dpt_max_factor: float = 3.0
 
     def _active(self, metadata):
         return self.enabled and not self.fastsim
@@ -329,15 +311,11 @@ class NominalJetCalibration(AnalyzerModule):
         mass_jec = np.where(valid, mass_raw * full, np.nan)
 
         n = len(pt)
-        res = np.full(n, np.nan)
-        sf = np.full(n, np.nan)
-        gen_idx = np.full(n, -1, dtype=np.int64)
-        gen_pt = np.full(n, -1.0)
         jer = np.ones(n)
         if not is_data:
             values = dict(JetEta=np.where(valid, eta, 0.0), JetPt=np.where(valid, pt_jec, 1.0), Rho=rho)
-            res = np.where(valid, _evaluate(cset[keys["res"]], values), np.nan) if n else res
-            sf = np.where(valid, _evaluate(cset[keys["sf"]], values), np.nan) if n else sf
+            res = np.where(valid, _evaluate(cset[keys["res"]], values), np.nan) if n else np.full(n, np.nan)
+            sf = np.where(valid, _evaluate(cset[keys["sf"]], values), np.nan) if n else np.full(n, np.nan)
             jets_jec = ak.zip(
                 {
                     "pt": ak.unflatten(np.where(valid, pt_jec, 0.0), counts),
@@ -345,10 +323,7 @@ class NominalJetCalibration(AnalyzerModule):
                     "phi": jets.phi,
                 }
             )
-            idx = match_gen_jets(
-                jets_jec, gen_jets, ak.unflatten(np.nan_to_num(res, nan=0.0), counts),
-                self.dr_max, self.dpt_max_factor,
-            )
+            idx = match_gen_jets(jets_jec, gen_jets, ak.unflatten(np.nan_to_num(res, nan=0.0), counts))
             gen_idx = _flat(idx, np.int64)
             gpt_all = _flat(gen_jets.pt)
             ngen = ak.to_numpy(ak.num(gen_jets.pt, axis=1)).astype(np.int64)
@@ -376,28 +351,9 @@ class NominalJetCalibration(AnalyzerModule):
                 "to NaN (the bad-jet veto rejects their events)."
             )
 
-        def jag(x):
-            return ak.unflatten(x, counts)
-
-        extra = dict(
-            pt_nano=pt, mass_nano=mass, pt_raw=pt_raw, mass_raw=mass_raw,
-            jecFactor=np.where(valid, full, np.nan), jecL1Factor=np.where(valid, l1, np.nan),
-            pt_jec=pt_jec, mass_jec=mass_jec, jerResolution=res, jerSF=sf,
-            jerGenIdx=gen_idx, jerGenPt=gen_pt, jerFactor=jer,
-        )
-        out = jets
-        for name in CALIBRATION_FIELDS:
-            out = ak.with_field(out, jag(extra[name]), name)
-        out = ak.with_field(out, jag(pt_jec * jer), "pt")
-        out = ak.with_field(out, jag(mass_jec * jer), "mass")
-        return out
-
-    def preloadForMeta(self, metadata):
-        if self._active(metadata):
-            p = metadata["era"]["jet_corrections"]
-            load_corrections(p["files"][self.jet_type])
-            if not _is_data(metadata):
-                load_smear(p)
+        out = ak.with_field(jets, ak.unflatten(pt_raw, counts), "pt_raw")
+        out = ak.with_field(out, ak.unflatten(pt_jec * jer, counts), "pt")
+        return ak.with_field(out, ak.unflatten(mass_jec * jer, counts), "mass")
 
     def inputs(self, metadata):
         if not self._active(metadata):

@@ -626,24 +626,19 @@ def _np(x, dtype=np.float64):
     return np.asarray(ak.to_numpy(x), dtype=dtype)
 
 
-def muon_jet_filter_mask(
-    jets,
-    met_phi,
-    min_pt=MUON_JET_MIN_PT,
-    min_muef=MUON_JET_MIN_MUEF,
-    min_dphi=MUON_JET_MIN_DPHI,
-):
-    """Per-event pass: no jet with pT > min_pt, muEF > min_muef and
-    dphi(jet, MET) > min_dphi.  ``jets`` must be the full jet collection (no
-    ID, eta or cleaning requirement), so the mismeasured-muon jets the filter
-    targets are not removed beforehand.  A jet above min_pt with a non-finite
+def muon_jet_filter_mask(jets, met_phi):
+    """Per-event pass: no jet with pT > MUON_JET_MIN_PT, muEF >
+    MUON_JET_MIN_MUEF and dphi(jet, MET) > MUON_JET_MIN_DPHI.  ``jets`` must be
+    the full jet collection (no ID, eta or cleaning requirement), so the
+    mismeasured-muon jets the filter targets are not removed beforehand.  A
+    jet above MUON_JET_MIN_PT with a non-finite
     pT, phi or muEF, or a non-finite MET phi in an event with such a jet,
     fails the event."""
     met_phi_jets = ak.broadcast_arrays(met_phi, jets.pt)[0]
     dphi = delta_phi(jets.phi, met_phi_jets)
-    bad = (jets.pt > min_pt) & (jets.muEF > min_muef) & (dphi > min_dphi)
+    bad = (jets.pt > MUON_JET_MIN_PT) & (jets.muEF > MUON_JET_MIN_MUEF) & (dphi > MUON_JET_MIN_DPHI)
     undefined = ~np.isfinite(jets.pt) | (
-        (jets.pt > min_pt)
+        (jets.pt > MUON_JET_MIN_PT)
         & (~np.isfinite(jets.muEF) | ~np.isfinite(jets.phi) | ~np.isfinite(met_phi_jets))
     )
     invalid = _np(ak.any(undefined, axis=1), bool)
@@ -651,8 +646,9 @@ def muon_jet_filter_mask(
     return ~_np(ak.any(bad, axis=1), bool) & ~invalid
 
 
-def pf_calo_met_ratio_mask(pf_met, calo_met, max_ratio=MAX_PF_CALO_MET_RATIO):
-    """Per-event pass: PFMET / CaloMET <= max_ratio (AN: reject if > 5).
+def pf_calo_met_ratio_mask(pf_met, calo_met):
+    """Per-event pass: PFMET / CaloMET <= MAX_PF_CALO_MET_RATIO (AN: reject
+    if > 5).
 
     No denominator regularization: CaloMET = 0 with PFMET > 0 is an infinite
     ratio and fails; 0/0, negative or non-finite inputs are undefined and
@@ -666,7 +662,7 @@ def pf_calo_met_ratio_mask(pf_met, calo_met, max_ratio=MAX_PF_CALO_MET_RATIO):
     _warn_invalid("pfcalo_met_ratio", ~valid)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where(calo > 0, pf / np.where(calo > 0, calo, 1.0), np.inf)
-    return valid & (ratio <= max_ratio)
+    return valid & (ratio <= MAX_PF_CALO_MET_RATIO)
 
 
 def leading_jet(jets):
@@ -675,14 +671,9 @@ def leading_jet(jets):
     return ak.firsts(jets[ak.argsort(jets.pt, axis=1, ascending=False)])
 
 
-def leading_jet_nef_filter_mask(
-    jets,
-    htmiss_phi,
-    max_neemef=LEADING_JET_MAX_NEEMEF,
-    min_dphi=LEADING_JET_MIN_DPHI,
-):
-    """Per-event pass: NOT (leading jet neEmEF < max_neemef and
-    dphi(j1, HTmiss) > min_dphi).  Events without a jet pass (no leading
+def leading_jet_nef_filter_mask(jets, htmiss_phi):
+    """Per-event pass: NOT (leading jet neEmEF < LEADING_JET_MAX_NEEMEF and
+    dphi(j1, HTmiss) > LEADING_JET_MIN_DPHI).  Events without a jet pass (no leading
     jet); a leading jet with non-finite neEmEF / phi or a non-finite HTmiss
     phi fails."""
     j1 = leading_jet(jets)
@@ -692,18 +683,11 @@ def leading_jet_nef_filter_mask(
     invalid = has_j1 & (~np.isfinite(nef) | ~np.isfinite(dphi))
     _warn_invalid("leading_jet_nef_filter", invalid)
     with np.errstate(invalid="ignore"):
-        bad = has_j1 & (nef < max_neemef) & (dphi > min_dphi)
+        bad = has_j1 & (nef < LEADING_JET_MAX_NEEMEF) & (dphi > LEADING_JET_MIN_DPHI)
     return ~bad & ~invalid
 
 
-def ht5_ratio_mask(
-    ht,
-    ht5,
-    dphi_j1,
-    ratio_threshold=HT5_RATIO_THRESHOLD,
-    slope=HT5_DPHI_SLOPE,
-    offset=HT5_DPHI_OFFSET,
-):
+def ht5_ratio_mask(ht, ht5, dphi_j1):
     """Per-event pass of AN Eq. (4): R = HT5/HT < 1.2 or
     dphi(j1, HTmiss) >= 5.3 R - 4.78.
 
@@ -718,10 +702,10 @@ def ht5_ratio_mask(
     no_jets = valid & (ht == 0) & (ht5 == 0)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where(ht > 0, ht5 / np.where(ht > 0, ht, 1.0), np.inf)
-        low_ratio = ratio < ratio_threshold
+        low_ratio = ratio < HT5_RATIO_THRESHOLD
         needs_dphi = valid & ~no_jets & ~low_ratio & (ht > 0)
         valid = valid & ~(needs_dphi & ~np.isfinite(dphi))
-        dphi_ok = dphi >= slope * ratio + offset
+        dphi_ok = dphi >= HT5_DPHI_SLOPE * ratio + HT5_DPHI_OFFSET
     _warn_invalid("forward_jet_ht5_filter", ~valid)
     return valid & (no_jets | low_ratio | ((ht > 0) & dphi_ok))
 
@@ -739,15 +723,9 @@ class MuonJetFilter(AnalyzerModule):
     jet_col: Column = field(factory=lambda: Column("Jet"))
     met_phi_col: Column = field(factory=lambda: Column("PFMET.phi"))
     selection_name: str = "muon_jet_filter"
-    min_pt: float = MUON_JET_MIN_PT
-    min_muef: float = MUON_JET_MIN_MUEF
-    min_dphi: float = MUON_JET_MIN_DPHI
 
     def run(self, columns, params):
-        sel = muon_jet_filter_mask(
-            columns[self.jet_col], columns[self.met_phi_col],
-            self.min_pt, self.min_muef, self.min_dphi,
-        )
+        sel = muon_jet_filter_mask(columns[self.jet_col], columns[self.met_phi_col])
         addSelection(columns, self.selection_name, sel)
         return columns, []
 
@@ -768,14 +746,9 @@ class LeadingJetNeutralEMFilter(AnalyzerModule):
     jet_col: Column = field(factory=lambda: Column("goodJet"))
     htmiss_phi_col: Column = field(factory=lambda: Column("HTMissPhi"))
     selection_name: str = "leading_jet_nef_filter"
-    max_neemef: float = LEADING_JET_MAX_NEEMEF
-    min_dphi: float = LEADING_JET_MIN_DPHI
 
     def run(self, columns, params):
-        sel = leading_jet_nef_filter_mask(
-            columns[self.jet_col], columns[self.htmiss_phi_col],
-            self.max_neemef, self.min_dphi,
-        )
+        sel = leading_jet_nef_filter_mask(columns[self.jet_col], columns[self.htmiss_phi_col])
         addSelection(columns, self.selection_name, sel)
         return columns, []
 
@@ -796,12 +769,9 @@ class PFCaloMETRatioFilter(AnalyzerModule):
     pf_met_col: Column = field(factory=lambda: Column("PFMET.pt"))
     calo_met_col: Column = field(factory=lambda: Column("CaloMET.pt"))
     selection_name: str = "pfcalo_met_ratio"
-    max_ratio: float = MAX_PF_CALO_MET_RATIO
 
     def run(self, columns, params):
-        sel = pf_calo_met_ratio_mask(
-            columns[self.pf_met_col], columns[self.calo_met_col], self.max_ratio
-        )
+        sel = pf_calo_met_ratio_mask(columns[self.pf_met_col], columns[self.calo_met_col])
         addSelection(columns, self.selection_name, sel)
         return columns, []
 
@@ -826,16 +796,10 @@ class ForwardJetHT5Filter(AnalyzerModule):
     ht5_jet_col: Column = field(factory=lambda: Column("htmissJet"))
     dphi1_col: Column = field(factory=lambda: Column("DeltaPhiHTMissJet1"))
     selection_name: str = "forward_jet_ht5_filter"
-    ratio_threshold: float = HT5_RATIO_THRESHOLD
-    slope: float = HT5_DPHI_SLOPE
-    offset: float = HT5_DPHI_OFFSET
 
     def run(self, columns, params):
         ht5 = ak.sum(columns[self.ht5_jet_col].pt, axis=1)
-        sel = ht5_ratio_mask(
-            columns[self.ht_col], ht5, columns[self.dphi1_col],
-            self.ratio_threshold, self.slope, self.offset,
-        )
+        sel = ht5_ratio_mask(columns[self.ht_col], ht5, columns[self.dphi1_col])
         addSelection(columns, self.selection_name, sel)
         return columns, []
 

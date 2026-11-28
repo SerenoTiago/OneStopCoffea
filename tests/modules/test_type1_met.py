@@ -20,7 +20,6 @@ from analyzer.modules.common.jet_calibration import (
     smear_event_id,
 )
 from analyzer.modules.common.type1_met import (
-    TYPE1_FIELDS,
     FiniteMETFilter,
     Type1PuppiMET,
     type1_jet_terms,
@@ -105,10 +104,19 @@ def _cols(jets, low, raw=(50.0, 0.0), met=(55.0, 0.1), data=False, run=383323, e
     return _Cols(d, DATA if data else MC)
 
 
-def _run(cols, e1=True, t1=True, fastsim=False, **t1_kw):
+def _run(cols, e1=True, fastsim=False):
     NominalJetCalibration(enabled=e1, fastsim=fastsim).run(cols, None)
-    Type1PuppiMET(enabled=t1, fastsim=fastsim, **t1_kw).run(cols, None)
+    Type1PuppiMET().run(cols, None)
     return cols
+
+
+def _terms(**kw):
+    """Per-jet Type-1 terms (scalars) of one jet from ``type1_jet_terms``."""
+    base = dict(pt_raw=[30.0], eta=[0.5], phi=[0.3], area=[0.5], rho=[RHO], em_fraction=[0.3],
+                muon_subtr_factor=[0.0], muon_subtr_dphi=[0.0])
+    base.update({k: [v] for k, v in kw.items()})
+    t, bad = type1_jet_terms(CS, K_MC, **{k: np.array(v, np.float64) for k, v in base.items()})
+    return {k: v[0] for k, v in t.items()}, bad[0]
 
 
 def _ev(corr, **kw):
@@ -140,24 +148,23 @@ def _met_xy(cols):
 # ---------------------------------------------------------- Type-1 inputs
 def test_raw_recovery_uses_the_original_nanoaod_jet_not_the_calibrated_pt():
     jets = _coll([[dict(pt=80.0, rawFactor=0.2)]], JET)
-    cols = _run(_cols(jets, _coll([[]], LOWPT)))
+    cols = _run(_cols(jets, _coll([[]], LOWPT), raw=(50.0, 0.0)))
     j = ak.to_list(cols[Column("Jet")])[0][0]
     pt_raw = f32(80.0) * (1 - f32(0.2))
-    assert j["type1PtRawNoMu"] == pytest.approx(pt_raw, rel=1e-12)
-    assert j["pt"] != pytest.approx(j["pt_jec"])  # JER-smeared ordinary jet (MC) ...
+    assert j["pt_raw"] == pytest.approx(pt_raw, rel=1e-12)
     d, phi, pc = _expect(pt_raw, f32(0.5), f32(0.3), f32(0.5), 0.0, 0.0, f32(0.1) + f32(0.2))
-    assert j["type1PtCorr"] == pytest.approx(pc, rel=1e-12)  # ... but Type-1 is JEC only
-    assert j["type1DeltaPt"] == pytest.approx(d, rel=1e-12)
+    assert j["pt"] != pytest.approx(pc)  # JER-smeared ordinary jet (MC) ...
+    x, y = _met_xy(cols)  # ... but the Type-1 term is JEC only
+    assert x[0] == pytest.approx(f32(50.0) - d * np.cos(phi), abs=1e-9)
+    assert y[0] == pytest.approx(-d * np.sin(phi), abs=1e-9)
 
 
 def test_corrt1metjet_uses_its_stored_raw_pt_and_both_collections_are_summed():
     jets = _coll([[dict()]], JET)
     low = _coll([[dict(rawPt=14.0, eta=2.5, phi=-2.0, EmEF=0.1)]], LOWPT)
     cols = _run(_cols(jets, low, raw=(40.0, 1.0)))
-    lj = ak.to_list(cols[Column("CorrT1METJet")])[0][0]
     d_low, phi_low, pc_low = _expect(f32(14.0), f32(2.5), f32(-2.0), f32(0.5), 0.0, 0.0, f32(0.1))
-    assert lj["type1PtRawNoMu"] == pytest.approx(f32(14.0)) and lj["type1PtCorr"] == pytest.approx(pc_low)
-    assert pc_low > 15 and lj["type1Pass"]  # migrates above the Type-1 threshold after JEC
+    assert pc_low > 15 and d_low != 0  # migrates above the Type-1 threshold after JEC
     d_jet, phi_jet, _ = _expect(f32(60.0) * (1 - f32(0.1)), f32(0.5), f32(0.3), f32(0.5), 0.0, 0.0, f32(0.1) + f32(0.2))
     mx = f32(40.0) * np.cos(f32(1.0)) - d_jet * np.cos(phi_jet) - d_low * np.cos(phi_low)
     my = f32(40.0) * np.sin(f32(1.0)) - d_jet * np.sin(phi_jet) - d_low * np.sin(phi_low)
@@ -170,73 +177,63 @@ def test_corrt1metjet_uses_its_stored_raw_pt_and_both_collections_are_summed():
     assert y2[0] - y[0] == pytest.approx(d_low * np.sin(phi_low), abs=1e-9)
 
 
-def test_muon_subtraction_and_jec_evaluation_conventions():
-    def mk():
-        return _cols(_coll([[dict(pt=40.0, rawFactor=0.1, muonSubtrFactor=0.4, eta=2.8)]], JET), _coll([[]], LOWPT))
-
+def test_muon_subtraction_uses_the_full_jet_factor():
+    cols = _cols(_coll([[dict(pt=40.0, rawFactor=0.1, muonSubtrFactor=0.4, eta=2.8)]], JET), _coll([[]], LOWPT),
+                 raw=(50.0, 0.0))
     pt_raw = f32(40.0) * (1 - f32(0.1))
     pt_nomu = pt_raw * (1 - f32(0.4))
     kw = dict(JetA=f32(0.5), JetEta=f32(2.8), Rho=RHO, JetPhi=f32(0.3))
     c_nomu = _ev(CS.compound[K_MC["compound"]], JetPt=pt_nomu, **kw)
     c_full = _ev(CS.compound[K_MC["compound"]], JetPt=pt_raw, **kw)
     assert c_nomu != pytest.approx(c_full, rel=1e-4)  # the evaluation point matters
-    # nominal (default): CMSSW production -- full jet's factor on the mu-sub raw pT
-    assert Type1PuppiMET().jec_evaluation == "full_jet"
-    j = ak.to_list(_run(mk())[Column("Jet")])[0][0]
-    assert j["type1PtRawNoMu"] == pytest.approx(pt_nomu, rel=1e-12)
-    assert j["type1JecFactor"] == pytest.approx(c_full, rel=1e-12)
-    assert j["type1JecFactor"] == pytest.approx(j["jecFactor"], rel=1e-12)  # = E1 jet factor
-    assert j["type1PtCorr"] == pytest.approx(c_full * pt_nomu, rel=1e-12)
-    # alternative: JERC worked example -- factors evaluated at the mu-sub pT
-    jm = ak.to_list(_run(mk(), jec_evaluation="muon_subtracted")[Column("Jet")])[0][0]
-    assert jm["type1JecFactor"] == pytest.approx(c_nomu, rel=1e-12)
-    assert jm["type1PtCorr"] == pytest.approx(c_nomu * pt_nomu, rel=1e-12)
-    # without muons the two conventions coincide exactly
-    a = ak.to_list(_run(_cols(_coll([[dict()]], JET), _coll([[dict()]], LOWPT)))[Column("PuppiMET")].pt)
-    b = ak.to_list(_run(_cols(_coll([[dict()]], JET), _coll([[dict()]], LOWPT)), jec_evaluation="muon_subtracted")[Column("PuppiMET")].pt)
-    assert a == b
-    with pytest.raises(ValueError):
-        Type1PuppiMET(enabled=True, jec_evaluation="whatever").run(mk(), None)
+    # CMSSW production convention: the full jet's factors on the mu-sub raw pT
+    t, _ = _terms(pt_raw=pt_raw, eta=f32(2.8), muon_subtr_factor=f32(0.4))
+    assert t["type1PtRawNoMu"] == pytest.approx(pt_nomu, rel=1e-12)
+    assert t["type1JecFactor"] == pytest.approx(c_full, rel=1e-12)
+    assert t["type1PtCorr"] == pytest.approx(c_full * pt_nomu, rel=1e-12)
+    d, phi, _ = _expect(pt_raw, f32(2.8), f32(0.3), f32(0.5), f32(0.4), 0.0, f32(0.1) + f32(0.2), evaluate_at=pt_raw)
+    x, y = _met_xy(_run(cols))
+    assert x[0] == pytest.approx(f32(50.0) - d * np.cos(phi), abs=1e-9)
+    assert y[0] == pytest.approx(-d * np.sin(phi), abs=1e-9)
 
 
 def test_muon_subtracted_azimuth_is_used_and_wrapped():
-    rows = [[dict(phi=3.0, muonSubtrDeltaPhi=0.5)], [dict(phi=-3.1, muonSubtrDeltaPhi=-6.2)],
-            [dict(phi=3.1416016, muonSubtrDeltaPhi=0.0)]]
-    cols = _run(_cols(_coll(rows, JET), _coll([[]] * 3, LOWPT), raw=([0.0] * 3, [0.0] * 3)))
-    j = ak.to_list(cols[Column("Jet")])
-    assert j[0][0]["type1PhiNoMu"] == pytest.approx(f32(3.0) + f32(0.5) - 2 * np.pi, abs=1e-6)
-    assert j[1][0]["type1PhiNoMu"] == pytest.approx(f32(-3.1) + f32(-6.2) + 2 * np.pi, abs=1e-6)
-    assert all(-np.pi <= o[0]["type1PhiNoMu"] <= np.pi for o in j)
+    t0, _ = _terms(pt_raw=54.0, phi=f32(3.0), muon_subtr_dphi=f32(0.5))
+    t1, _ = _terms(pt_raw=54.0, phi=f32(-3.1), muon_subtr_dphi=f32(-6.2))
+    assert t0["type1PhiNoMu"] == pytest.approx(f32(3.0) + f32(0.5) - 2 * np.pi, abs=1e-6)
+    assert t1["type1PhiNoMu"] == pytest.approx(f32(-3.1) + f32(-6.2) + 2 * np.pi, abs=1e-6)
+    assert all(-np.pi <= t["type1PhiNoMu"] <= np.pi for t in (t0, t1))
     # NanoAOD phi rounding beyond pi: valid, JEC from the edge bin (E1 clamp)
+    t2, bad = _terms(pt_raw=f32(60.0) * (1 - f32(0.1)), phi=f32(3.1416016))
     edge = _ev(CS.compound[K_MC["compound"]], JetA=f32(0.5), JetEta=f32(0.5), JetPt=f32(60.0) * (1 - f32(0.1)),
                Rho=RHO, JetPhi=np.nextafter(3.1416, -np.inf))
-    assert j[2][0]["type1JecFactor"] == pytest.approx(edge, rel=1e-12) and edge != 1.0
+    assert not bad and t2["type1JecFactor"] == pytest.approx(edge, rel=1e-12) and edge != 1.0
     # MET points opposite to the correction, along the muon-subtracted azimuth
+    cols = _run(_cols(_coll([[dict(phi=3.0, muonSubtrDeltaPhi=0.5)]], JET), _coll([[]], LOWPT), raw=(0.0, 0.0)))
+    d, phi_nomu, _ = _expect(f32(60.0) * (1 - f32(0.1)), f32(0.5), f32(3.0), f32(0.5), 0.0, f32(0.5), f32(0.3))
     pt, phi = (np.asarray(cols[Column("PuppiMET")][k]) for k in ("pt", "phi"))
-    assert pt[0] == pytest.approx(j[0][0]["type1DeltaPt"], rel=1e-9)
-    assert phi[0] == pytest.approx(wrap_phi(j[0][0]["type1PhiNoMu"] + np.pi), abs=1e-9)
+    assert pt[0] == pytest.approx(d, rel=1e-9)
+    assert phi[0] == pytest.approx(wrap_phi(phi_nomu + np.pi), abs=1e-9)
 
 
 def test_data_residual_is_run_dependent_and_bounded():
     a = _run(_cols(_coll([[dict()]], JET), _coll([[]], LOWPT), data=True, run=380252))
     b = _run(_cols(_coll([[dict()]], JET), _coll([[]], LOWPT), data=True, run=380253))
-    ja, jb = ak.to_list(a[Column("Jet")])[0][0], ak.to_list(b[Column("Jet")])[0][0]
-    assert ja["type1JecFactor"] != jb["type1JecFactor"]
-    d, _, _ = _expect(f32(60.0) * (1 - f32(0.1)), f32(0.5), f32(0.3), f32(0.5), 0.0, 0.0, f32(0.3), data=True, run=380253.0)
-    assert jb["type1DeltaPt"] == pytest.approx(d, rel=1e-12)
-    assert jb["jerFactor"] == 1.0  # data: no JER smearing of the jets
+    assert float(a[Column("PuppiMET")].pt[0]) != float(b[Column("PuppiMET")].pt[0])
+    pt_raw = f32(60.0) * (1 - f32(0.1))
+    d, phi, _ = _expect(pt_raw, f32(0.5), f32(0.3), f32(0.5), 0.0, 0.0, f32(0.3), data=True, run=380253.0)
+    x, y = _met_xy(b)
+    assert x[0] == pytest.approx(f32(50.0) - d * np.cos(phi), abs=1e-9)
+    assert y[0] == pytest.approx(-d * np.sin(phi), abs=1e-9)
+    c = _ev(CS.compound[K_DATA["compound"]], JetA=f32(0.5), JetEta=f32(0.5), JetPt=pt_raw, Rho=RHO,
+            JetPhi=f32(0.3), run=380253.0)
+    assert float(b[Column("Jet")].pt[0][0]) == pytest.approx(pt_raw * c, rel=1e-12)  # data: no JER
     with pytest.raises(Exception):
         _run(_cols(_coll([[dict()]], JET), _coll([[]], LOWPT), data=True, run=387122))
 
 
 def test_selection_boundaries():
-    def terms(**kw):
-        base = dict(pt_raw=[30.0], eta=[0.5], phi=[0.3], area=[0.5], rho=[RHO], em_fraction=[0.3],
-                    muon_subtr_factor=[0.0], muon_subtr_dphi=[0.0])
-        base.update({k: [v] for k, v in kw.items()})
-        t, bad = type1_jet_terms(CS, K_MC, **{k: np.array(v, np.float64) for k, v in base.items()})
-        return {k: v[0] for k, v in t.items()}, bad[0]
-
+    terms = _terms
     # pT threshold on the corrected muon-subtracted pT, strict (scan across it)
     scan = [terms(pt_raw=x)[0] for x in np.linspace(8.0, 16.0, 801)]
     assert any(t["type1Pass"] for t in scan) and not all(t["type1Pass"] for t in scan)
@@ -285,7 +282,7 @@ def test_empty_zero_momentum_and_malformed_inputs():
     # zero hadronic momentum (all muons): no contribution, no NaN
     cols = _run(_cols(_coll([[dict(muonSubtrFactor=1.0)]], JET), _coll([[dict(muonSubtrFactor=1.0, rawPt=20.0)]], LOWPT), raw=(42.0, -1.2)))
     assert float(cols[Column("PuppiMET")].pt[0]) == pytest.approx(f32(42.0), abs=1e-12)
-    assert ak.to_list(cols[Column("Jet")].type1DeltaPt) == [[0.0]]
+    assert _terms(muon_subtr_factor=1.0)[0]["type1DeltaPt"] == 0.0
     # malformed: muonSubtrFactor > 1, NaN eta / dphi in the low-pT collection, inf raw MET
     for jets, low, raw in [
         ([[dict(muonSubtrFactor=1.5)]], [[]], (42.0, 0.0)),
@@ -327,8 +324,9 @@ def test_type1_met_vector_sign_sum_and_analytic_cases():
 
 
 def test_original_met_inputs_are_preserved():
-    cols = _cols(_coll([[dict()]], JET), _coll([[]], LOWPT), raw=(50.0, 0.0), met=(55.0, 0.1))
-    raw_before = cols[Column("RawPuppiMET")]
+    cols = _cols(_coll([[dict()]], JET), _coll([[dict()]], LOWPT), raw=(50.0, 0.0), met=(55.0, 0.1))
+    raw_before, low_before = cols[Column("RawPuppiMET")], cols[Column("CorrT1METJet")]
+    jet_fields = set(cols[Column("Jet")].fields)
     _run(cols)
     m = cols[Column("PuppiMET")]
     assert float(m.pt_nano[0]) == f32(55.0) and float(m.phi_nano[0]) == f32(0.1)
@@ -337,33 +335,46 @@ def test_original_met_inputs_are_preserved():
     assert float(m.sumEt[0]) == f32(500.0)
     assert cols[Column("RawPuppiMET")] is raw_before
     assert float(cols[Column("PFMET")].pt[0]) == f32(60.0) and float(cols[Column("CaloMET")].pt[0]) == f32(58.0)
-    assert set(TYPE1_FIELDS) <= set(cols[Column("Jet")].fields) and set(TYPE1_FIELDS) <= set(cols[Column("CorrT1METJet")].fields)
+    # only the MET is written: no per-jet Type-1 fields on either collection
+    assert cols[Column("CorrT1METJet")] is low_before
+    assert set(cols[Column("Jet")].fields) == jet_fields | {"pt_raw"}
     for meta in (MC, DATA):
-        outs = Type1PuppiMET(enabled=True).outputs(meta)
-        assert Column("PFMET") not in outs and Column("CaloMET") not in outs and Column("RawPuppiMET") not in outs
+        assert Type1PuppiMET().outputs(meta) == [Column("PuppiMET")]
 
 
 # ----------------------------------------------------- module consistency
-def test_inconsistent_switches_fail_explicitly():
+def test_inconsistent_calibration_and_met_fail_explicitly():
     mk = lambda: _cols(_coll([[dict()]], JET), _coll([[]], LOWPT))  # noqa: E731
-    with pytest.raises(RuntimeError, match="propagation is disabled"):
-        _run(mk(), e1=True, t1=False)
     cols = mk()
     NominalJetCalibration(enabled=True).run(cols, None)  # Type-1 module missing:
     with pytest.raises(Exception):
         cols[Column("PuppiMET.pt")]  # the stored Type-1 MET is no longer available
-    with pytest.raises(RuntimeError, match="not recalibrated"):
-        _run(mk(), e1=False, t1=True)
-    with pytest.raises(NotImplementedError):
-        _run(mk(), jer_propagation=True)
+    cols = _run(mk())
+    with pytest.raises(RuntimeError, match="applied twice"):
+        Type1PuppiMET().run(cols, None)  # recalibrated jets, MET already recomputed
+    cols = mk()
+    Type1PuppiMET().run(cols, None)  # before the calibration: pass-through ...
+    NominalJetCalibration(enabled=True).run(cols, None)
+    with pytest.raises(Exception):
+        cols[Column("PuppiMET.pt")]  # ... so the MET is left superseded, never stale
+    cols = mk()
+    cols[Column("PuppiMET")] = ak.zip({"pt_nano": cols[Column("PuppiMET")].pt})  # superseded, jets not recalibrated
+    with pytest.raises(RuntimeError, match="out of order"):
+        Type1PuppiMET().run(cols, None)
 
 
 def test_disabled_reproduces_the_stored_inputs():
     cols = _cols(_coll([[dict()]], JET), _coll([[dict()]], LOWPT))
     before = {k: v for k, v in cols.items()}
-    _run(cols, e1=False, t1=False)
+    _run(cols, e1=False)
     assert all(cols[k] is before[k] for k in before)
-    assert Type1PuppiMET().outputs(MC) == [] and NominalJetCalibration().outputs(MC) == [Column("Jet")]
+    assert NominalJetCalibration().outputs(MC) == [Column("Jet")]
+    # pass-through needs nothing beyond the jets and the stored MET
+    only = _Cols({Column("Jet"): _coll([[dict()]], JET), Column("PuppiMET"): _record([55.0], [0.1])}, MC)
+    _run(only, e1=False)
+    assert float(only[Column("PuppiMET")].pt[0]) == f32(55.0)
+    no_jec = {**MC, "era": {k: v for k, v in ERA.items() if k != "jet_corrections"}}
+    assert Type1PuppiMET().inputs(no_jec) == [Column("Jet"), Column("PuppiMET")]
 
 
 def test_fastsim_jets_and_met_bit_identical():
@@ -373,11 +384,11 @@ def test_fastsim_jets_and_met_bit_identical():
     before = {k: v for k, v in cols.items()}
     _run(cols, fastsim=True)
     assert all(cols[k] is before[k] for k in before)
+    # the FastSim safeguards are E1's: a mislabelled sample cannot reach Type-1 MET
     with pytest.raises(RuntimeError, match="fastsim=False"):
-        Type1PuppiMET(enabled=True).run(_cols(jets, _coll([[]], LOWPT)), None)
-    plain = _coll([[dict()]], JET)
+        _run(_cols(jets, _coll([[]], LOWPT)))
     with pytest.raises(RuntimeError, match="fastsim=True"):
-        Type1PuppiMET(enabled=True, fastsim=True).run(_cols(plain, _coll([[]], LOWPT)), None)
+        _run(_cols(_coll([[dict()]], JET), _coll([[]], LOWPT)), fastsim=True)
 
 
 def test_smear_event_id_is_a_32_bit_reduction():
@@ -425,10 +436,9 @@ def test_production_wiring_and_activation():
         (cal,) = [x for x in items if x.get("module_name") == "NominalJetCalibration"]
         (t1,) = [x for x in items if x.get("module_name") == "Type1PuppiMET"]
         fastsim = fname == "split_signals.yaml"
-        assert cal["enabled"] is True and t1["enabled"] is True, (fname, name)
-        assert cal.get("fastsim", False) is fastsim and t1.get("fastsim", False) is fastsim
-        assert t1.get("jer_propagation", False) is False
-        assert t1["jec_evaluation"] == "full_jet", (fname, name)
+        assert cal["enabled"] is True, (fname, name)
+        assert cal.get("fastsim", False) is fastsim
+        assert set(t1) == {"module_name"}, (fname, name)  # follows NominalJetCalibration
         i_cal, i_t1 = mods.index("NominalJetCalibration"), mods.index("Type1PuppiMET")
         assert i_t1 == i_cal + 1 and i_cal < mods.index("JetID")
         # every PUPPI MET consumer runs after the recalculation; PF/Calo MET untouched
@@ -458,4 +468,4 @@ def test_production_wiring_and_activation():
             items = [x for x in flatten(pipe) if isinstance(x, dict)]
             (cal,) = [x for x in items if x.get("module_name") == "NominalJetCalibration"]
             (t1,) = [x for x in items if x.get("module_name") == "Type1PuppiMET"]
-            assert cal["enabled"] is t1["enabled"]
+            assert cal["enabled"] is True and set(t1) == {"module_name"}
