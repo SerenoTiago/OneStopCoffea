@@ -6,7 +6,7 @@ For every point of the YAML (plus any ``--add`` point) the split outputs in
 
 * every output opens, has an ``Events`` tree and all its branches are readable;
 * entries summed over the outputs == the summed source ``GenModel_T2tt_<m>_<lsp>`` flag;
-* every event has last-copy GenPart stop/LSP masses equal to the point label;
+* every event has last-copy (isLastCopy) GenPart stop/LSP masses equal to the point label;
 * branch names and types equal those of the files currently in the YAML
   (run before the old local files are removed);
 * existing points keep the event count of the current YAML.
@@ -35,10 +35,11 @@ def checkOutput(path, mstop, mlsp):
     tree = uproot.open(path)["Events"]
     for key in tree.keys():
         tree[key].array()  # raises on unreadable baskets
-    gen = tree.arrays(["GenPart_pdgId", "GenPart_mass"])
+    gen = tree.arrays(["GenPart_pdgId", "GenPart_mass", "GenPart_statusFlags"])
+    last = ((gen.GenPart_statusFlags >> 13) & 1) == 1  # isLastCopy: earlier stop copies can differ (1052 for 1050, old and new campaigns)
     problems = []
     for pdg, mass in ((1000006, mstop), (1000022, mlsp)):
-        m = ak.max(gen.GenPart_mass[abs(gen.GenPart_pdgId) == pdg], axis=1)
+        m = ak.max(gen.GenPart_mass[(abs(gen.GenPart_pdgId) == pdg) & last], axis=1)
         if ak.any(ak.is_none(m)) or not np.allclose(ak.to_numpy(m), mass, atol=0.5):
             problems.append(f"GenPart {pdg} masses not all {mass}")
     return tree.num_entries, branchTypes(tree), problems

@@ -11,71 +11,71 @@
     n_events: 37263
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_1.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_1.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_1.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_1.root
   - name: signal_T2tt_1350_100
     n_events: 40966
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_100.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_100.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_100.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_100.root
   - name: signal_T2tt_1350_200
     n_events: 32160
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_200.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_200.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_200.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_200.root
   - name: signal_T2tt_1350_300
     n_events: 36274
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_300.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_300.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_300.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_300.root
   - name: signal_T2tt_1350_400
     n_events: 40329
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_400.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_400.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_400.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_400.root
   - name: signal_T2tt_1350_500
     n_events: 39216
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_500.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_500.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_500.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_500.root
   - name: signal_T2tt_1350_600
     n_events: 30624
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_600.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_600.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_600.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_600.root
   - name: signal_T2tt_1350_700
     n_events: 43675
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_700.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_700.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_700.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_700.root
   - name: signal_T2tt_1350_800
     n_events: 38364
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_800.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_800.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_800.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_800.root
   - name: signal_T2tt_1350_900
     n_events: 38404
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_900.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_900.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_900.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_900.root
   - name: signal_T2tt_1350_1000
     n_events: 33312
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_1000.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_1000.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_1000.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_1000.root
   - name: signal_T2tt_1350_1100
     n_events: 37241
     x_sec: 0.9387
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/24713726-63d7-4835-8d73-a10439dde19a/signal_T2tt_1350_1100.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-1350/8e2028d2-ea83-498b-84a0-d4a0cbac88a6/signal_T2tt_1350_1100.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/6e41fce7-0ec6-428a-b904-ca47a74df80b/signal_T2tt_1350_1100.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-1350/a1a0a4e7-5654-4d23-8fea-e0b09e02426f/signal_T2tt_1350_1100.root

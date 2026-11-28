@@ -11,34 +11,29 @@
     n_events: 108202
     x_sec: 256.0
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/19dfb905-3823-4842-a95f-5a1bfdc8a1b0/signal_T2tt_600_1.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/302e73b5-e03b-478d-8a32-451c444992f8/signal_T2tt_600_1.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/d5013f3a-2dce-4e74-9dc9-42f04d24a30e/signal_T2tt_600_1.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/5b9e8def-4314-44f8-a4a8-58a8d2522741/signal_T2tt_600_1.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/e3f9798a-bc2a-493d-bd2c-a97348436ad6/signal_T2tt_600_1.root
   - name: signal_T2tt_600_100
     n_events: 92943
     x_sec: 256.0
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/19dfb905-3823-4842-a95f-5a1bfdc8a1b0/signal_T2tt_600_100.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/302e73b5-e03b-478d-8a32-451c444992f8/signal_T2tt_600_100.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/d5013f3a-2dce-4e74-9dc9-42f04d24a30e/signal_T2tt_600_100.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/5b9e8def-4314-44f8-a4a8-58a8d2522741/signal_T2tt_600_100.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/e3f9798a-bc2a-493d-bd2c-a97348436ad6/signal_T2tt_600_100.root
   - name: signal_T2tt_600_200
     n_events: 119841
     x_sec: 256.0
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/19dfb905-3823-4842-a95f-5a1bfdc8a1b0/signal_T2tt_600_200.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/302e73b5-e03b-478d-8a32-451c444992f8/signal_T2tt_600_200.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/d5013f3a-2dce-4e74-9dc9-42f04d24a30e/signal_T2tt_600_200.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/5b9e8def-4314-44f8-a4a8-58a8d2522741/signal_T2tt_600_200.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/e3f9798a-bc2a-493d-bd2c-a97348436ad6/signal_T2tt_600_200.root
   - name: signal_T2tt_600_300
     n_events: 122211
     x_sec: 256.0
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/19dfb905-3823-4842-a95f-5a1bfdc8a1b0/signal_T2tt_600_300.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/302e73b5-e03b-478d-8a32-451c444992f8/signal_T2tt_600_300.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/d5013f3a-2dce-4e74-9dc9-42f04d24a30e/signal_T2tt_600_300.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/5b9e8def-4314-44f8-a4a8-58a8d2522741/signal_T2tt_600_300.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/e3f9798a-bc2a-493d-bd2c-a97348436ad6/signal_T2tt_600_300.root
   - name: signal_T2tt_600_400
     n_events: 123424
     x_sec: 256.0
     files:
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/19dfb905-3823-4842-a95f-5a1bfdc8a1b0/signal_T2tt_600_400.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/302e73b5-e03b-478d-8a32-451c444992f8/signal_T2tt_600_400.root
-    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split/2024/mStop-600/d5013f3a-2dce-4e74-9dc9-42f04d24a30e/signal_T2tt_600_400.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/5b9e8def-4314-44f8-a4a8-58a8d2522741/signal_T2tt_600_400.root
+    - /uscms_data/d3/tsereno/OneStopCoffea/analysis_inputs/signals/split_FSNanov15/2024/mStop-600/e3f9798a-bc2a-493d-bd2c-a97348436ad6/signal_T2tt_600_400.root
