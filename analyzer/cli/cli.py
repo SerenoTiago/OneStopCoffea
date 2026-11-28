@@ -183,22 +183,40 @@ def describe_analysis(config_path, dataset_name, sample_name):
 
 @cli.command()
 @click.argument("files", nargs=-1)
-@click.option("--configuration", "-c", type=str, required=str)
+@click.option(
+    "--configuration",
+    "-c",
+    "configurations",
+    type=str,
+    multiple=True,
+    required=True,
+    help="Analysis configuration(s) defining the expected samples and input files (repeatable).",
+)
+@click.option(
+    "--require",
+    type=str,
+    multiple=True,
+    help="Restrict the expected samples to these 'dataset' or 'dataset/sample' globs (repeatable).",
+)
 @click.option("--only-bad", is_flag=True)
-def check(files, configuration, only_bad):
-    from analyzer.cli.result_status import renderStatuses
-    from analyzer.core.analysis import getSamples, loadAnalysis
-    from analyzer.core.results import checkResults
-    from analyzer.core.running import getRepos
+@click.option("--strict", is_flag=True, help="Exit with status 3 unless every sample is complete.")
+@click.option("--json", "json_path", type=click.Path(dir_okay=False), default=None, help="Write the report as JSON.")
+def check(files, configurations, require, only_bad, strict, json_path):
+    """Completeness of result FILES (main and any patch directories together)
+    against the expected inputs: exact per-file entry-range coverage."""
+    import sys
+    from analyzer.cli.result_status import renderCompleteness
+    from analyzer.core.completeness import CompletenessPolicy
 
-    analysis = loadAnalysis(configuration)
-    dataset_repo, era_repo = getRepos(
-        analysis.extra_dataset_paths, analysis.extra_era_paths
-    )
-    all_samples = getSamples(analysis, dataset_repo)
-
-    ret = checkResults(files)
-    renderStatuses(ret, all_samples, only_bad=only_bad)
+    # (``list`` is shadowed in this module by the ``cache list`` command)
+    policy = CompletenessPolicy(mode="strict", analysis_configs=[*configurations],
+                                require=[*require] or None)
+    report = policy.evaluatePaths([*files])
+    renderCompleteness(report, only_bad=only_bad)
+    if json_path:
+        report.writeJson(json_path)
+    if strict and not report.complete:
+        sys.exit(3)
 
 
 @cli.command()

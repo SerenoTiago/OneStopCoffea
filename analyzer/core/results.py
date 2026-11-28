@@ -789,8 +789,25 @@ def mcNormalization(sample_data, processed_events):
     return denominator
 
 
+def droppedSamples(results, drop_sample_pattern):
+    """(dataset, sample) keys matched by ``drop_sample_pattern``."""
+    out = set()
+    if drop_sample_pattern is None:
+        return out
+    for dataset, _ in globWithMeta(results, ["*"]):
+        for s in dataset:
+            _, meta = getWithMeta(results, [dataset.name, s])
+            if drop_sample_pattern.match(meta):
+                out.add((dataset.name, s))
+    return out
+
+
 def mergeAndScale(
-    results, drop_sample_pattern=None, luminosity_override: float | None = None
+    results,
+    drop_sample_pattern=None,
+    luminosity_override: float | None = None,
+    completeness=None,
+    evaluation=None,
 ):
     """Merge samples and normalize MC to an integrated luminosity.
 
@@ -798,27 +815,61 @@ def mergeAndScale(
     ``luminosity_override`` is intended for explicit luminosity projections; it
     changes both the MC normalization and the merged metadata used by plot
     annotations without modifying the serialized input result files.
+
+    Normalization (unchanged for complete samples):
+
+    * MC: ``lumi * x_sec / D`` with ``D`` from ``mcNormalization`` -- the
+      processed event count (``unit``) or the sum of sign(genWeight) /
+      genWeight over the processed events (``sign_genweight`` / ``genweight``);
+    * Data: not normalized.
+
+    ``completeness`` (``analyzer.core.completeness.CompletenessPolicy``)
+    controls incomplete samples; ``None`` is the ``legacy`` policy, the
+    shared-framework default: no completeness evaluation, incomplete data
+    scaled by ``n_events / processed`` (an extrapolation), incomplete MC
+    normalized with the processed-subset denominator.  ``strict`` raises
+    ``CompletenessError`` before anything is scaled unless every consumed and
+    expected sample is complete; ``diagnostic`` never scales data, applies the
+    policy's ``mc_policy`` to incomplete MC and labels every merged dataset
+    with its completeness (``metadata["completeness"]``), but still refuses
+    duplicate / overlapping / out-of-range provenance and contradictory
+    metadata.  ``evaluation`` is
+    a precomputed ``CompletenessReport`` (e.g. over all postprocessing input
+    files); otherwise it is evaluated here from the results' provenance.
     """
+    from analyzer.core.completeness import CompletenessPolicy
+
+    policy = completeness if completeness is not None else CompletenessPolicy()
     if luminosity_override is not None and luminosity_override <= 0:
         raise ValueError("luminosity_override must be positive")
 
+    dropped = droppedSamples(results, drop_sample_pattern)
+    if policy.mode != "legacy" and evaluation is None:
+        evaluation = policy.evaluateResults(results, exclude=dropped)
+    if policy.mode == "diagnostic":
+        evaluation.raiseIfInvalid("mergeAndScale inputs")
+    if policy.mode == "strict":
+        consumed = [
+            (d.name, s) for d, _ in globWithMeta(results, ["*"]) for s in d if (d.name, s) not in dropped
+        ]
+        bad = [k for k in consumed if not (evaluation.get(*k) and evaluation.get(*k).complete)]
+        if bad or not evaluation.complete:
+            evaluation.raiseIfIncomplete("mergeAndScale inputs")
+
     for dataset, meta in globWithMeta(results, ["*"]):
         total = None
+        sample_status = {}
         for s in dataset:
-            if drop_sample_pattern is not None:
-                item, meta = getWithMeta(results, [dataset.name, s])
-                if drop_sample_pattern.match(meta):
-                    logger.info(
-                        f"Dropping sample {meta['dataset_name']}--{meta['sample_name']}"
-                    )
-                    continue
+            if (dataset.name, s) in dropped:
+                logger.info(f"Dropping sample {dataset.name}--{s}")
+                continue
             sample_data = dataset[s]
             s_meta = sample_data.metadata
             provenance = sample_data["_provenance"]
             processed_events = provenance.chunked_events
-            # print(f"{s_meta['sample_name'] = }")
-            # print(f"{processed_events = }")
-            # print(f"{s_meta['n_events'] = }")
+            status = evaluation.get(dataset.name, s) if evaluation is not None else None
+            complete = bool(status is not None and status.complete)
+            sample_name = f"{dataset.name}--{s}"
             if s_meta["sample_type"] == "MC":
                 source_lumi = s_meta["era"]["lumi"]
                 lumi = (
@@ -827,14 +878,52 @@ def mergeAndScale(
                     else source_lumi
                 )
                 xs = s_meta["x_sec"]
-                scale = lumi * xs / mcNormalization(sample_data, processed_events)
-                sample_data.iscale(scale)
+                mc_policy = policy.mc_policy if (policy.mode == "diagnostic" and not complete) else None
+                if mc_policy == "unnormalized":
+                    denominator = None
+                elif mc_policy == "full_sample_denominator":
+                    mode = s_meta.get("mc_normalization", MCNormalization.unit.value)
+                    if mode != MCNormalization.unit.value:
+                        raise ResultIntegrityError(
+                            f"Sample {sample_name}: full-sample normalization needs the "
+                            f"full-sample generator-weight sum ({mode}), which an incomplete "
+                            "result does not have; use subset_extrapolated or unnormalized."
+                        )
+                    denominator = s_meta["n_events"]
+                else:
+                    denominator = mcNormalization(sample_data, processed_events)
+                if denominator is not None:
+                    if not denominator or denominator <= 0:
+                        raise ResultIntegrityError(
+                            f"Sample {sample_name}: invalid normalization denominator {denominator} "
+                            f"({processed_events} processed events)."
+                        )
+                    sample_data.iscale(lumi * xs / denominator)
                 if luminosity_override is not None:
                     s_meta["era"].setdefault("source_lumi", source_lumi)
                     s_meta["era"]["lumi"] = luminosity_override
             elif s_meta["sample_type"] == "Data":
-                expected_nevents = s_meta["n_events"]
-                sample_data.iscale(expected_nevents / processed_events)
+                if policy.mode == "legacy":
+                    expected_nevents = s_meta["n_events"]
+                    if not processed_events:
+                        raise ResultIntegrityError(f"Sample {sample_name}: no processed events.")
+                    factor = expected_nevents / processed_events
+                    if factor != 1:
+                        logger.warning(
+                            f"Data sample {sample_name} is incomplete ({processed_events} of "
+                            f"{expected_nevents} events): legacy policy extrapolates it by "
+                            f"{factor:.6g}. Use a strict or diagnostic completeness policy."
+                        )
+                    sample_data.iscale(factor)
+                # strict / diagnostic: observed counts, never extrapolated
+            if policy.mode != "legacy":
+                sample_status[s] = dict(
+                    status=status.status if status is not None else "unknown",
+                    processed_events=processed_events,
+                    expected_events=status.expected_events if status is not None else s_meta.get("n_events"),
+                    issues=list(status.issues) if status is not None else [],
+                )
+                sample_data._metadata["completeness"] = sample_status[s]
             if total is None:
                 total = sample_data
             else:
@@ -843,6 +932,13 @@ def mergeAndScale(
         merged_metadata = commonDict(dataset[x] for x in dataset)
         total.name = dataset.name
         total._metadata = merged_metadata
+        if policy.mode != "legacy":
+            total._metadata["completeness"] = dict(
+                policy=policy.mode,
+                mc_policy=policy.mc_policy,
+                status="complete" if all(v["status"] == "complete" for v in sample_status.values()) else "incomplete",
+                samples=sample_status,
+            )
         results.addResult(total)
     return results
 

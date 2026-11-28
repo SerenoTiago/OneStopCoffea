@@ -2,7 +2,8 @@ from cattrs import Converter
 from analyzer.postprocessing.plots.common import PlotConfiguration
 import concurrent.futures as cf
 import math
-from analyzer.core.results import loadResults, mergeAndScale
+from analyzer.core.completeness import CompletenessPolicy
+from analyzer.core.results import droppedSamples, loadResults, mergeAndScale
 
 import heapq
 from .processors import configureConverter as procConfConv
@@ -48,6 +49,10 @@ class PostprocessorConfig:
     drop_sample_pattern: BasePattern | None = None
     do_merge_and_scale: bool = True
     luminosity_override: float | None = None
+    # Completeness policy (analyzer.core.completeness.CompletenessPolicy);
+    # None = legacy.  Strict/diagnostic inputs are evaluated once over all
+    # input files before any processing (runPostprocessors).
+    completeness: CompletenessPolicy | None = None
 
     def keepPatterns(self):
         keep_patterns = []
@@ -165,12 +170,15 @@ def runResults(
     results,
     parallel=None,
     prefix=None,
+    evaluation=None,
 ):
     if postprocessor.do_merge_and_scale:
         results = mergeAndScale(
             results,
             drop_sample_pattern=postprocessor.drop_sample_pattern,
             luminosity_override=postprocessor.luminosity_override,
+            completeness=getattr(postprocessor, "completeness", None),
+            evaluation=evaluation,
         )
 
     all_funcs = []
@@ -208,6 +216,25 @@ def runPostprocessors(
     postprocessor = loadPostprocessor(path)
     keep_patterns = postprocessor.keepPatterns()
 
+    # Completeness over *all* inputs, before grouping or processing: a file
+    # group must not pass merely because it lacks some samples.
+    evaluation = None
+    policy = getattr(postprocessor, "completeness", None)
+    if policy is not None and policy.mode != "legacy":
+        from analyzer.core.completeness import observePaths, evaluateCompleteness
+
+        exclude = set()
+        if postprocessor.drop_sample_pattern is not None:
+            peek_all = loadResults(input_files, peek_only=True)
+            exclude = droppedSamples(peek_all, postprocessor.drop_sample_pattern)
+        # Per file, so duplicated / overlapping inputs are reported with the
+        # files involved (the later merge would also reject them).
+        evaluation = evaluateCompleteness(observePaths(input_files), policy.expected(), exclude)
+        logger.info(f"Completeness ({policy.mode}): {evaluation.describe()}")
+        evaluation.raiseIfInvalid(f"postprocessing inputs ({len(input_files)} files)")
+        if policy.mode == "strict":
+            evaluation.raiseIfIncomplete(f"postprocessing inputs ({len(input_files)} files)")
+
     if target_load_size is not None:
         peek_results, sizes = loadResults(
             input_files,
@@ -226,4 +253,4 @@ def runPostprocessors(
 
     for file_group in file_groups:
         results = loadResults(file_group, keep_patterns=keep_patterns)
-        runResults(postprocessor, results, parallel=parallel, prefix=prefix)
+        runResults(postprocessor, results, parallel=parallel, prefix=prefix, evaluation=evaluation)

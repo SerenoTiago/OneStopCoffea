@@ -21,6 +21,13 @@ SIGNAL_RE = re.compile(
     r"(?P<mstop>\d+)_(?P<mlsp>\d+)(?:_(?P<shard>\d+))?\.result$"
 )
 
+# Analysis configurations that produced the result files: their dataset
+# definitions are the expected inputs of the strict completeness check.
+DEFAULT_COMPLETENESS_CONFIGS = (
+    "configurations/production/hadronic_susy/backgrounds_corrected.yaml",
+    "configurations/production/hadronic_susy/split_signals.yaml",
+)
+
 DEFAULT_BACKGROUNDS = (
     "qcd_inclusive_2024",
     "tt_hadronic_2024",
@@ -38,9 +45,16 @@ def parse_args() -> argparse.Namespace:
         )
     )
     parser.add_argument(
-        "results_dir",
+        "results_dirs",
         type=Path,
-        help="Directory containing background .result files and split signal .result files.",
+        nargs="+",
+        metavar="results_dir",
+        help=(
+            "Directory (or directories, e.g. a main production and its patch "
+            "outputs) containing background and split signal .result files. "
+            "All matching files of all directories are combined; the strict "
+            "completeness check runs over exactly the combined inputs."
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -121,6 +135,27 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--completeness-config",
+        action="append",
+        dest="completeness_configs",
+        default=None,
+        help=(
+            "Analysis configuration defining the expected inputs for the strict "
+            "completeness check (repeatable). Defaults to the hadronic SUSY "
+            "production background and split-signal configurations."
+        ),
+    )
+    parser.add_argument(
+        "--diagnostic-mc-policy",
+        choices=("subset_extrapolated", "full_sample_denominator", "unnormalized"),
+        default=None,
+        help=(
+            "DIAGNOSTICS ONLY: accept incomplete inputs (data never extrapolated, "
+            "incomplete MC normalized with this policy). Without it, every datacard "
+            "requires complete signal and background results."
+        ),
+    )
+    parser.add_argument(
         "--auto-mc-stats",
         type=int,
         default=0,
@@ -136,9 +171,25 @@ def shell_quote(value: str) -> str:
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
-def discover_signals(results_dir: Path, signal_glob: str) -> list[dict[str, object]]:
+def collect_paths(results_dirs, pattern: str) -> list[Path]:
+    """Files matching ``pattern`` in every directory, each physical file once
+    (a directory listed twice does not duplicate its files; distinct copies
+    of the same result are left for the completeness check to reject)."""
+    if isinstance(results_dirs, (str, Path)):
+        results_dirs = [results_dirs]
+    seen, out = set(), []
+    for d in results_dirs:
+        for path in sorted(Path(d).glob(pattern)):
+            key = path.resolve()
+            if key not in seen:
+                seen.add(key)
+                out.append(path)
+    return out
+
+
+def discover_signals(results_dirs, signal_glob: str) -> list[dict[str, object]]:
     grouped: dict[tuple[int, int], dict[str, object]] = {}
-    for path in sorted(results_dir.glob(signal_glob)):
+    for path in collect_paths(results_dirs, signal_glob):
         match = SIGNAL_RE.match(path.name)
         if not match:
             continue
@@ -202,6 +253,8 @@ def yaml_for_signal(
     backgrounds: list[str],
     luminosity_override: float | None = None,
     auto_mc_stats: int | None = 0,
+    completeness_configs: list[str] | tuple[str, ...] = DEFAULT_COMPLETENESS_CONFIGS,
+    diagnostic_mc_policy: str | None = None,
 ) -> str:
     mstop = int(signal["mstop"])
     mlsp = int(signal["mlsp"])
@@ -227,9 +280,20 @@ def yaml_for_signal(
         else ""
     )
 
+    require = [f"2stop_{mstop}_2024_splitLSP/signal_T2tt_{mstop}_{mlsp}", *backgrounds]
+    if diagnostic_mc_policy is None:
+        completeness_lines = "  completeness:\n    mode: strict\n"
+    else:
+        completeness_lines = (
+            "  # DIAGNOSTIC: incomplete inputs accepted; not a final physics product.\n"
+            f"  completeness:\n    mode: diagnostic\n    mc_policy: {diagnostic_mc_policy}\n"
+        )
+    completeness_lines += f"    analysis_configs: {json.dumps([str(c) for c in completeness_configs])}\n"
+    completeness_lines += f"    require: {json.dumps(require)}\n"
+
     return f"""Postprocessing:
 {luminosity_line}  # This override changes MC yields and plot metadata; it is not just a label.
-  processors:
+{completeness_lines}  processors:
     - name: CombineDatacard
       channel: {channel}
 {auto_mc_stats_line}      inputs:
@@ -280,27 +344,28 @@ def input_paths_for_signal(
 
 def main() -> int:
     args = parse_args()
-    results_dir = args.results_dir.resolve()
+    results_dirs = [d.resolve() for d in args.results_dirs]
     output_dir = args.output_dir.resolve()
     config_dir = args.config_dir.resolve()
     backgrounds = args.backgrounds or list(DEFAULT_BACKGROUNDS)
 
-    if not results_dir.is_dir():
-        print(f"ERROR: results_dir does not exist: {results_dir}", file=sys.stderr)
+    missing_dirs = [d for d in results_dirs if not d.is_dir()]
+    if missing_dirs:
+        print(f"ERROR: results_dir does not exist: {', '.join(map(str, missing_dirs))}", file=sys.stderr)
         return 2
 
-    input_paths = sorted(results_dir.glob(args.inputs_glob))
+    input_paths = collect_paths(results_dirs, args.inputs_glob)
     if not input_paths:
         print(
-            f"ERROR: no input files matched {args.inputs_glob!r} in {results_dir}",
+            f"ERROR: no input files matched {args.inputs_glob!r} in {', '.join(map(str, results_dirs))}",
             file=sys.stderr,
         )
         return 2
 
-    signals = discover_signals(results_dir, args.signal_glob)
+    signals = discover_signals(results_dirs, args.signal_glob)
     if not signals:
         print(
-            f"ERROR: no split signal result files matched {args.signal_glob!r} in {results_dir}",
+            f"ERROR: no split signal result files matched {args.signal_glob!r} in {', '.join(map(str, results_dirs))}",
             file=sys.stderr,
         )
         return 2
@@ -309,7 +374,7 @@ def main() -> int:
     config_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Found {len(signals)} split signal result files.")
-    print(f"Found {len(input_paths)} total result files in {results_dir}.")
+    print(f"Found {len(input_paths)} total result files in {len(results_dirs)} directory(ies).")
     print(f"Datacard output root: {output_dir}")
     print(f"Generated config root: {config_dir}")
 
@@ -338,6 +403,11 @@ def main() -> int:
             backgrounds=backgrounds,
             luminosity_override=args.luminosity_override,
             auto_mc_stats=args.auto_mc_stats,
+            completeness_configs=[
+                str(Path(c).resolve())
+                for c in (args.completeness_configs or DEFAULT_COMPLETENESS_CONFIGS)
+            ],
+            diagnostic_mc_policy=args.diagnostic_mc_policy,
         )
         config_path.write_text(config_text)
         current_inputs = input_paths_for_signal(

@@ -6,6 +6,12 @@ n_events, and the number of files and chunks in the provenance.  Loading all
 directories together raises if any chunk was processed twice (overlapping
 provenance), so a clean exit also proves there is no double counting.
 
+With --config (repeatable) the shared result-level evaluator
+(analyzer.core.completeness, also used by `osca check` and strict
+postprocessing) is used instead: exact per-file entry-range coverage against
+the dataset definitions, missing samples by name, duplicates and overlaps
+attributed to result files, replicas of one logical file merged.
+
 Writes a JSON summary.  Exit status: 0 complete, 2 incomplete, 1 error.
 Completeness here is about processed events only; certified luminosity must
 be validated separately (scripts/diagnostics/data_lumi_1l_cr.py).
@@ -30,6 +36,10 @@ def main():
     ap.add_argument("dirs", nargs="+")
     ap.add_argument("--json", required=True)
     ap.add_argument("--expect-samples", type=int, default=None)
+    ap.add_argument("--config", action="append", default=None,
+                    help="analysis configuration(s) with the expected inputs (shared evaluator)")
+    ap.add_argument("--require", action="append", default=None,
+                    help="restrict expected samples to 'dataset' or 'dataset/sample' globs")
     args = ap.parse_args()
 
     files = sorted(f for d in args.dirs for f in glob.glob(str(Path(d) / "*.result")))
@@ -37,6 +47,21 @@ def main():
         print("no .result files found")
         Path(args.json).write_text(json.dumps({"complete": False, "samples": {}, "files": []}))
         return 2
+    if args.config:
+        from analyzer.core.completeness import CompletenessPolicy
+
+        report = CompletenessPolicy(mode="strict", analysis_configs=args.config,
+                                    require=args.require).evaluatePaths(files)
+        data = report.toDict()
+        data["files"] = files
+        Path(args.json).write_text(json.dumps(data, indent=1, default=list))
+        for s in report.samples.values():
+            print(f"{s.dataset_name + '/' + s.sample_name:70s} {s.processed_events:>11d} / "
+                  f"{str(s.expected_events):>11s} {s.status}")
+        print(report.describe())
+        return 0 if report.complete else 2
+    print("WARNING: no --config given: scalar processed-vs-n_events check only "
+          "(expected file lists and missing samples not verified)")
     results = loadResults(files)
     rows, missing_total, want_total, done_total = {}, 0, 0, 0
     for ds in sorted(results.results):
