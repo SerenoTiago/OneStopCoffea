@@ -136,7 +136,8 @@ SUMMARY_NAME = "run_summary.json"
 
 
 def runTasks(
-    analyzer, tasks, executor, output, max_sample_events=None, strict=False, summary_path=None
+    analyzer, tasks, executor, output, max_sample_events=None, strict=False, summary_path=None,
+    preflight=None, retry=None, fail_fast=None, analysis=None, provenance=None,
 ):
     """Run ``tasks`` and write their results and a run summary.
 
@@ -146,11 +147,35 @@ def runTasks(
     (see ``analyzer.core.run_report``).  The summary is written to
     ``summary_path`` (default ``<output>/run_summary.json``, a new name if
     that exists) even if the executor raises.
+
+    F3 options: ``preflight`` (``analyzer.core.preflight.PreflightOptions``):
+    submit-side resource, lint and input-schema checks before the executor
+    starts, and with ``canary`` a small chunk per task group on the workers
+    (result discarded) before the bulk submission; any preflight failure
+    stops the run before processing.  ``retry``
+    (``analyzer.core.retry.RetryPolicy``): bounded retries of transient
+    failures per chunk / file.  ``fail_fast``: stop after this many
+    deterministic failures with one signature (unstarted work stays
+    missing).  An expected-input snapshot (``analyzer.core.snapshot``) is
+    written next to the summary.
     """
     from analyzer.core.run_report import ProcessingFailure, RunReport
+    from analyzer.core.snapshot import productionProvenance, writeSnapshot
 
-    report = RunReport(strict=strict, max_sample_events=max_sample_events)
+    report = RunReport(strict=strict, max_sample_events=max_sample_events, fail_fast=fail_fast)
     report.registerTasks(tasks)
+    if provenance is None:
+        provenance = productionProvenance(executor_name=type(executor).__name__)
+    provenance = {**provenance, "strict": strict, "max_sample_events": max_sample_events,
+                  "retry": None if retry is None else dict(max_retries=retry.max_retries, delay=retry.delay),
+                  "preflight": None if preflight is None else dict(schema=preflight.schema, canary=preflight.canary)}
+
+    def finish():
+        report.writeSummary(summary_path)
+        try:
+            writeSnapshot(report, output, provenance)
+        except Exception as e:  # noqa: BLE001 - the summary is already written
+            logger.error(f"Could not write the expected-input snapshot: {type(e).__name__}: {e}")
     output = Path(output)
     summary_path = Path(summary_path) if summary_path else getUniqueFilename(output / SUMMARY_NAME)
 
@@ -161,22 +186,47 @@ def runTasks(
 
     saver = Saver(output)
     try:
+        if preflight is not None:
+            from analyzer.core.preflight import runSubmitPreflight
+
+            representatives = runSubmitPreflight(analysis, analyzer, tasks, report, preflight)
+            if report.failures:
+                logger.error(f"Preflight failed ({len(report.failures)} problem(s)); nothing processed.")
+                finish()
+                return report
         executor.setup(needed_resources)
-        for result in executor.run(
-            analyzer, tasks, max_sample_events=max_sample_events, report=report
-        ):
+        if preflight is not None and preflight.canary:
+            from analyzer.core.preflight import runCanaries
+
+            runCanaries(executor, analyzer, representatives, report, preflight, retry)
+            if report.failures:
+                logger.error("Worker canary failed; nothing processed.")
+                finish()
+                return report
+        run_kwargs = dict(max_sample_events=max_sample_events, report=report)
+        if retry is not None:  # executors without retry support keep working
+            run_kwargs["retry"] = retry
+        for result in executor.run(analyzer, tasks, **run_kwargs):
             try:
                 path = saver(result.output_name, result.result)
             except Exception as e:  # noqa: BLE001 - recorded; exit status != 0
                 report.recordWriteFailure(result.output_name, result.result, e)
                 continue
             report.recordWritten(result.output_name, result.result, path)
+        if report.abortRequested:
+            report.recordFailure(ProcessingFailure(
+                stage="executor", exception_type="FailFastAbort", message=report.abort_reason,
+                classification="deterministic"))
     except BaseException as e:
         report.recordFailure(ProcessingFailure.fromException("executor", e))
-        report.writeSummary(summary_path)
+        finish()
         raise
-    report.writeSummary(summary_path)
+    finish()
     return report
+
+
+def datasetSamples(dataset_repo, dataset_names):
+    return {ds: sorted(x.name for x in dataset_repo[ds]) for ds in sorted(dataset_names)}
 
 
 def runFromPath(
@@ -191,6 +241,9 @@ def runFromPath(
     strict=False,
     summary_path=None,
     return_report=False,
+    preflight=None,
+    retry=None,
+    fail_fast=None,
 ):
     from analyzer.utils.querying import BasePattern
     from analyzer.core.serialization import converter
@@ -206,6 +259,7 @@ def runFromPath(
 
     executor = all_executors[executor_name]
 
+    filters = dict(filter_dataset=filter_dataset, filter_sample=filter_sample)
     if filter_dataset is not None:
         filter_dataset = converter.structure(filter_dataset, BasePattern)
     if filter_sample is not None:
@@ -225,9 +279,17 @@ def runFromPath(
     logger.info(
         f"Preparing to run {len(tasks)} tasks. Max events per sample is {max_sample_events}"
     )
+    from analyzer.core.snapshot import productionProvenance
+
     report = runTasks(
         analysis.analyzer, tasks, executor, output, max_sample_events=max_sample_events,
-        strict=strict, summary_path=summary_path,
+        strict=strict, summary_path=summary_path, preflight=preflight, retry=retry,
+        fail_fast=fail_fast, analysis=analysis,
+        provenance=productionProvenance(path, executor_name, {
+            "command": "run", **{k: v if v is None else str(v) for k, v in filters.items()},
+            # every sample of each produced dataset at production time, so a
+            # filtered snapshot cannot stand in for a whole dataset
+            "dataset_samples": datasetSamples(dataset_repo, {t.metadata["dataset_name"] for t in tasks})}),
     )
     if return_analyzer:
         return analysis.analyzer
@@ -245,6 +307,9 @@ def patchFromPath(
     limit_pipelines=None,
     strict=False,
     summary_path=None,
+    preflight=None,
+    retry=None,
+    fail_fast=None,
 ):
 
     from analyzer.utils.querying import BasePattern
@@ -309,6 +374,10 @@ def patchFromPath(
             all_tasks.append(task)
 
     logger.info(f"Preparing to run {len(all_tasks)} tasks.")
+    from analyzer.core.snapshot import productionProvenance
+
     return runTasks(
-        analysis.analyzer, all_tasks, executor, output, strict=strict, summary_path=summary_path
+        analysis.analyzer, all_tasks, executor, output, strict=strict, summary_path=summary_path,
+        preflight=preflight, retry=retry, fail_fast=fail_fast, analysis=analysis,
+        provenance=productionProvenance(path, executor_name, {"command": "patch", "existing": list(existing)}),
     )

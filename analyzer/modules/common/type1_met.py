@@ -289,6 +289,29 @@ class Type1PuppiMET(AnalyzerModule):
         if self._active(metadata):
             load_corrections(metadata["era"]["jet_corrections"]["files"][self.jet_type])
 
+    def preflight(self, metadata):
+        if self.jer_propagation:
+            raise NotImplementedError("Type1PuppiMET: JER propagation to MET is deferred")
+        if self.jec_evaluation not in JEC_EVALUATION:
+            raise ValueError(f"jec_evaluation must be one of {JEC_EVALUATION}")
+        if not self._active(metadata):
+            return
+        from analyzer.modules.common.jet_calibration import checkJecPayload
+
+        cset = load_corrections(metadata["era"]["jet_corrections"]["files"][self.jet_type])
+        checkJecPayload(cset, jec_keys(metadata, _is_data(metadata), self.jet_type), True if _is_data(metadata) else False)
+
+    def preflightSchema(self, metadata, fields):
+        from analyzer.modules.common.jet_calibration import fastsimSchemaProblems
+
+        required = {
+            "Jet": ("eta", "phi", "area", "chEmEF", "neEmEF", "muonSubtrFactor", "muonSubtrDeltaPhi"),
+            "CorrT1METJet": ("rawPt", "eta", "phi", "area", "EmEF", "muonSubtrFactor", "muonSubtrDeltaPhi"),
+            "RawPuppiMET": ("pt", "phi"),
+            "PuppiMET": ("pt", "phi"),
+        }
+        return fastsimSchemaProblems("Type1PuppiMET", self.enabled, self.fastsim, metadata, fields, required)
+
     def inputs(self, metadata):
         cols = [self.jet_col, self.met_col]
         if not self._active(metadata):

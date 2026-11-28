@@ -195,7 +195,7 @@ def test_overlap_across_replicas_of_one_logical_file(tmp_path):
     main = _complete_set(tmp_path)
     other_replica = "root://site-b:1094//store/mc/x/f1.root"
     NEV[other_replica] = 30
-    extra = _write(_sample("mc_lo", "MC", {other_replica: [(0, 10)]}), tmp_path / "rerun" / "mc_lo.result")
+    extra = _write(_sample("mc_lo", "MC", {other_replica: [(0, 10)]}, x_sec=2.0), tmp_path / "rerun" / "mc_lo.result")
     loadResults(main + [extra])  # physically distinct paths: the merge does not see it ...
     assert _strict(cfg).evaluatePaths(main + [extra]).get("mc_lo", "s").status == "overlapping"  # ... this does
 

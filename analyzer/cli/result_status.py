@@ -48,7 +48,8 @@ def renderStatuses(statuses, all_samples, threshold=1.0, only_bad=False):
 def renderCompleteness(report, only_bad=False):
     """Table of a ``CompletenessReport`` (analyzer.core.completeness)."""
     console = Console()
-    table = Table(title=f"Result completeness: {report.status.upper()}")
+    table = Table(title=f"Result completeness: {report.status.upper()} "
+                        f"(expected inputs from {report.expected_source or 'nothing'}: {', '.join(report.configs)})")
     for x in ("Dataset", "Sample", "Status", "Processed", "Expected", "Files", "Details"):
         table.add_column(x)
     for s in report.samples.values():

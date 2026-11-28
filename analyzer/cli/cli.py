@@ -38,6 +38,19 @@ def cli(log_level):
     logging.getLogger("analyzer").setLevel(log_level.value)
 
 
+def _reliabilityOptions(preflight, canary, retries, retry_delay, fail_fast):
+    from analyzer.core.preflight import PreflightOptions
+    from analyzer.core.retry import RetryPolicy
+
+    if canary and not preflight:
+        raise click.UsageError("--canary requires --preflight")
+    return dict(
+        preflight=PreflightOptions(canary=canary) if preflight else None,
+        retry=RetryPolicy(max_retries=retries, delay=retry_delay) if retries else None,
+        fail_fast=fail_fast,
+    )
+
+
 @cli.command()
 @click.argument("input", type=click.Path(exists=True, file_okay=True, dir_okay=False))
 @click.argument("output", type=click.Path(file_okay=False, dir_okay=True))
@@ -59,6 +72,19 @@ def cli(log_level):
     default=None,
     help="Run summary JSON (default: <output>/run_summary.json).",
 )
+@click.option("--preflight/--no-preflight", default=False,
+              help="Before processing: validate the correction payloads, configuration (lint) and "
+              "representative input schemas of the submitted tasks; stop on any problem.")
+@click.option("--canary/--no-canary", default=False,
+              help="With --preflight: also run module checks and a small chunk per task group on the "
+              "workers before the bulk submission (result discarded).")
+@click.option("--retries", type=int, default=0, show_default=True,
+              help="Additional attempts for transient (network / XRootD) failures, per chunk or file.")
+@click.option("--retry-delay", type=float, default=10.0, show_default=True,
+              help="Seconds before the n-th retry are n * this value.")
+@click.option("--fail-fast", type=int, default=None,
+              help="Stop starting new work after this many deterministic failures with the same "
+              "signature (unstarted work stays missing).")
 def run(
     input,
     output,
@@ -68,6 +94,11 @@ def run(
     filter_sample,
     strict,
     summary_path,
+    preflight,
+    canary,
+    retries,
+    retry_delay,
+    fail_fast,
 ):
     import sys
     from analyzer.core.running import runFromPath
@@ -82,6 +113,7 @@ def run(
         strict=strict,
         summary_path=summary_path,
         return_report=True,
+        **_reliabilityOptions(preflight, canary, retries, retry_delay, fail_fast),
     )
     code = report.exitCode()
     if code:
@@ -189,8 +221,15 @@ def describe_analysis(config_path, dataset_name, sample_name):
     "configurations",
     type=str,
     multiple=True,
-    required=True,
-    help="Analysis configuration(s) defining the expected samples and input files (repeatable).",
+    help="Analysis configuration(s): expected inputs from the CURRENT dataset definitions (repeatable).",
+)
+@click.option(
+    "--snapshot",
+    "snapshots",
+    type=click.Path(exists=True, dir_okay=False),
+    multiple=True,
+    help="Expected-input snapshot(s) written by the original production (expected_inputs.json, "
+    "repeatable). Exclusive with -c.",
 )
 @click.option(
     "--require",
@@ -201,16 +240,20 @@ def describe_analysis(config_path, dataset_name, sample_name):
 @click.option("--only-bad", is_flag=True)
 @click.option("--strict", is_flag=True, help="Exit with status 3 unless every sample is complete.")
 @click.option("--json", "json_path", type=click.Path(dir_okay=False), default=None, help="Write the report as JSON.")
-def check(files, configurations, require, only_bad, strict, json_path):
+def check(files, configurations, snapshots, require, only_bad, strict, json_path):
     """Completeness of result FILES (main and any patch directories together)
-    against the expected inputs: exact per-file entry-range coverage."""
+    against the expected inputs: exact per-file entry-range coverage.  The
+    expected inputs come from -c (current dataset definitions) or --snapshot
+    (frozen at production), never both."""
     import sys
     from analyzer.cli.result_status import renderCompleteness
     from analyzer.core.completeness import CompletenessPolicy
 
+    if bool(configurations) == bool(snapshots):
+        raise click.UsageError("give either -c CONFIG(s) or --snapshot FILE(s)")
     # (``list`` is shadowed in this module by the ``cache list`` command)
     policy = CompletenessPolicy(mode="strict", analysis_configs=[*configurations],
-                                require=[*require] or None)
+                                expected_snapshots=[*snapshots], require=[*require] or None)
     report = policy.evaluatePaths([*files])
     renderCompleteness(report, only_bad=only_bad)
     if json_path:
@@ -239,6 +282,19 @@ def check(files, configurations, require, only_bad, strict, json_path):
     default=None,
     help="Run summary JSON (default: <output>/run_summary.json).",
 )
+@click.option("--preflight/--no-preflight", default=False,
+              help="Before processing: validate the correction payloads, configuration (lint) and "
+              "representative input schemas of the submitted tasks; stop on any problem.")
+@click.option("--canary/--no-canary", default=False,
+              help="With --preflight: also run module checks and a small chunk per task group on the "
+              "workers before the bulk submission (result discarded).")
+@click.option("--retries", type=int, default=0, show_default=True,
+              help="Additional attempts for transient (network / XRootD) failures, per chunk or file.")
+@click.option("--retry-delay", type=float, default=10.0, show_default=True,
+              help="Seconds before the n-th retry are n * this value.")
+@click.option("--fail-fast", type=int, default=None,
+              help="Stop starting new work after this many deterministic failures with the same "
+              "signature (unstarted work stays missing).")
 def patch(
     inputs,
     output,
@@ -248,6 +304,11 @@ def patch(
     filter_sample,
     strict,
     summary_path,
+    preflight,
+    canary,
+    retries,
+    retry_delay,
+    fail_fast,
 ):
     import sys
     from analyzer.core.running import patchFromPath
@@ -261,6 +322,7 @@ def patch(
         filter_sample=filter_sample,
         strict=strict,
         summary_path=summary_path,
+        **_reliabilityOptions(preflight, canary, retries, retry_delay, fail_fast),
     )
     code = report.exitCode()
     if code:

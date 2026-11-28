@@ -84,6 +84,8 @@ class ExpectedSample:
     files: list[str] | None  # logical ids; None if they could not be listed
     files_error: str | None = None
     source_configs: list[str] = field(factory=list)
+    # logical id -> expected entry count (snapshots; None = unknown)
+    file_nevents: dict | None = None
 
 
 @define
@@ -91,6 +93,7 @@ class ExpectedCoverage:
     samples: dict[tuple[str, str], ExpectedSample] = field(factory=dict)
     configs: list[str] = field(factory=list)
     require: list[str] | None = None
+    source: str = "configuration"  # or "snapshot"
 
 
 def _matches_require(dataset, sample, require):
@@ -227,6 +230,7 @@ class CompletenessReport:
     expected_known: bool
     configs: list[str] = field(factory=list)
     require: list[str] | None = None
+    expected_source: str | None = None
 
     @property
     def complete(self):
@@ -275,7 +279,7 @@ class CompletenessReport:
     def toDict(self):
         return dict(
             status=self.status, complete=self.complete, expected_known=self.expected_known,
-            configs=self.configs, require=self.require,
+            expected_source=self.expected_source, configs=self.configs, require=self.require,
             n_samples=len(self.samples), n_incomplete=len(self.problems()),
             samples={f"{k[0]}/{k[1]}": asdict(v) for k, v in sorted(self.samples.items())},
         )
@@ -345,6 +349,10 @@ def evaluateCompleteness(observed, expected: ExpectedCoverage | None = None, exc
                 rec.issues.append(f"{lid}: event count unknown or inconsistent {sorted(nev, key=str)}")
                 continue
             n = next(iter(nev))
+            want = (exp.file_nevents or {}).get(lid) if exp is not None else None
+            if want is not None and want != n:
+                flags.add("inconsistent")
+                rec.issues.append(f"{lid}: provenance has {n} entries, the snapshot {want}")
             total_nevents += n
             done = _merge(ranges)
             outside = _subtract(done, [(0, n)])
@@ -394,7 +402,8 @@ def evaluateCompleteness(observed, expected: ExpectedCoverage | None = None, exc
                     rec.status = "unknown"
         out[key] = rec
     return CompletenessReport(out, expected is not None,
-                              expected.configs if expected else [], expected.require if expected else None)
+                              expected.configs if expected else [], expected.require if expected else None,
+                              expected.source if expected else None)
 
 
 # ------------------------------------------------------------ policy
@@ -420,6 +429,9 @@ class CompletenessPolicy:
     mc_policy: Literal["subset_extrapolated", "full_sample_denominator", "unnormalized"] | None = None
     analysis_configs: list[str] = field(factory=list)
     require: list[str] | None = None
+    # Expected inputs frozen at production time (analyzer.core.snapshot);
+    # mutually exclusive with analysis_configs: the source is always explicit.
+    expected_snapshots: list[str] = field(factory=list)
 
     def __attrs_post_init__(self):
         if self.mode not in ("legacy", "strict", "diagnostic"):
@@ -430,8 +442,15 @@ class CompletenessPolicy:
             raise ValueError("diagnostic completeness mode needs an explicit mc_policy")
         if self.mode != "diagnostic" and self.mc_policy is not None:
             raise ValueError("mc_policy is only meaningful in diagnostic mode")
+        if self.analysis_configs and self.expected_snapshots:
+            raise ValueError("give either analysis_configs (live dataset definitions) or "
+                             "expected_snapshots (frozen production inputs), not both")
 
     def expected(self) -> ExpectedCoverage | None:
+        if self.expected_snapshots:
+            from analyzer.core.snapshot import expectedFromSnapshots
+
+            return expectedFromSnapshots(self.expected_snapshots, self.require)
         if not self.analysis_configs:
             return None
         return expectedFromAnalyses(self.analysis_configs, self.require)

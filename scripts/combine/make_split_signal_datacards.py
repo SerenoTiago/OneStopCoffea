@@ -146,6 +146,17 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--completeness-snapshot",
+        action="append",
+        dest="completeness_snapshots",
+        default=None,
+        help=(
+            "Expected-input snapshot (expected_inputs.json) of the original production "
+            "(repeatable, e.g. backgrounds and signals). Replaces the live dataset "
+            "definitions of --completeness-config; the two are exclusive."
+        ),
+    )
+    parser.add_argument(
         "--diagnostic-mc-policy",
         choices=("subset_extrapolated", "full_sample_denominator", "unnormalized"),
         default=None,
@@ -255,6 +266,7 @@ def yaml_for_signal(
     auto_mc_stats: int | None = 0,
     completeness_configs: list[str] | tuple[str, ...] = DEFAULT_COMPLETENESS_CONFIGS,
     diagnostic_mc_policy: str | None = None,
+    completeness_snapshots: list[str] | tuple[str, ...] | None = None,
 ) -> str:
     mstop = int(signal["mstop"])
     mlsp = int(signal["mlsp"])
@@ -288,7 +300,10 @@ def yaml_for_signal(
             "  # DIAGNOSTIC: incomplete inputs accepted; not a final physics product.\n"
             f"  completeness:\n    mode: diagnostic\n    mc_policy: {diagnostic_mc_policy}\n"
         )
-    completeness_lines += f"    analysis_configs: {json.dumps([str(c) for c in completeness_configs])}\n"
+    if completeness_snapshots:
+        completeness_lines += f"    expected_snapshots: {json.dumps([str(c) for c in completeness_snapshots])}\n"
+    else:
+        completeness_lines += f"    analysis_configs: {json.dumps([str(c) for c in completeness_configs])}\n"
     completeness_lines += f"    require: {json.dumps(require)}\n"
 
     return f"""Postprocessing:
@@ -345,6 +360,9 @@ def input_paths_for_signal(
 def main() -> int:
     args = parse_args()
     results_dirs = [d.resolve() for d in args.results_dirs]
+    if args.completeness_snapshots and args.completeness_configs:
+        print("ERROR: give --completeness-config or --completeness-snapshot, not both", file=sys.stderr)
+        return 2
     output_dir = args.output_dir.resolve()
     config_dir = args.config_dir.resolve()
     backgrounds = args.backgrounds or list(DEFAULT_BACKGROUNDS)
@@ -408,6 +426,7 @@ def main() -> int:
                 for c in (args.completeness_configs or DEFAULT_COMPLETENESS_CONFIGS)
             ],
             diagnostic_mc_policy=args.diagnostic_mc_policy,
+            completeness_snapshots=[str(Path(c).resolve()) for c in (args.completeness_snapshots or [])],
         )
         config_path.write_text(config_text)
         current_inputs = input_paths_for_signal(

@@ -369,6 +369,15 @@ class VetoMap(AnalyzerModule):
     def preloadForMeta(self, metadata):
         self.getCorr(metadata)
 
+    def preflight(self, metadata):
+        corr = self.getCorr(metadata)
+        names = tuple(i.name for i in corr.inputs)
+        if sorted(names) != ["eta", "phi", "type"]:
+            raise RuntimeError(f"jet veto map {corr.name} has inputs {names}, expected (type, eta, phi)")
+        value = corr.evaluate(*({"type": self.veto_type, "eta": 0.5, "phi": 0.3}[n] for n in names))
+        if not np.isfinite(value):
+            raise RuntimeError(f"jet veto map evaluation not finite ({value})")
+
     def inputs(self, metadata):
         return [self.input_col]
 
@@ -1281,6 +1290,11 @@ class JetID(AnalyzerModule):
 
     def preloadForMeta(self, metadata):
         self.getOfficialCorrections(metadata)
+
+    def preflight(self, metadata):
+        corrs = self.getOfficialCorrections(metadata)
+        for corr in corrs or ():
+            check_jet_id_signature(corr)
 
     def inputs(self, metadata):
         return [self.input_col]

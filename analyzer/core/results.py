@@ -202,6 +202,19 @@ class ResultGroup(ResultBase):
                     f"Cannot merge results for {self.name} with different "
                     f"mc_normalization modes {sorted(modes)}."
                 )
+            # The same sample from different result files (main + patches):
+            # normalization uses the merged metadata, which is the first
+            # file's, so results written with different cross sections or
+            # luminosities (e.g. a patch run after the dataset or era
+            # definitions changed) must not be merged silently.  Different
+            # samples (mergeAndScale's dataset totals) are not compared.
+            for what, get in (("x_sec", lambda m: m.get("x_sec")),
+                              ("era luminosity", lambda m: (m.get("era") or {}).get("lumi"))):
+                values = [get(r._metadata) for r in (self, other)]
+                if self.name == other.name and values[0] != values[1]:
+                    raise ResultIntegrityError(
+                        f"Cannot merge results for {self.name} with different {what} "
+                        f"{values[0]!r} and {values[1]!r} (written with different dataset or era definitions).")
             intersection = self["_provenance"].file_set.intersection(other["_provenance"].file_set)
             if (
                 not intersection.empty

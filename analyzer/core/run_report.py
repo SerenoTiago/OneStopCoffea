@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import traceback as tb_module
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ EXIT_WRITE_FAILURE = 4  # a result could not be written (both modes)
 SUMMARY_VERSION = 1
 MAX_TRACEBACK_CHARS = 4000
 
-STAGES = ("preparation", "chunk", "task", "write", "executor")
+STAGES = ("preparation", "chunk", "task", "write", "executor", "preflight", "canary")
 
 
 @define
@@ -50,10 +51,13 @@ class ProcessingFailure:
     event_start: int | None = None
     event_stop: int | None = None
     traceback: str | None = None
+    classification: str | None = None  # transient / deterministic / unknown (analyzer.core.retry)
+    attempts: int = 1
 
     @classmethod
     def fromException(cls, stage, exc, *, metadata=None, output_name=None, chunk=None,
-                      file_path=None, event_start=None, event_stop=None, traceback=None):
+                      file_path=None, event_start=None, event_stop=None, traceback=None,
+                      classification=None, attempts=1):
         if stage not in STAGES:
             raise ValueError(f"unknown failure stage {stage!r}")
         metadata = metadata or {}
@@ -75,6 +79,8 @@ class ProcessingFailure:
             event_start=event_start,
             event_stop=event_stop,
             traceback=traceback,
+            classification=classification or _classify(exc),
+            attempts=attempts,
         )
 
     def describe(self):
@@ -84,7 +90,39 @@ class ProcessingFailure:
             rng = f" file {self.file_path}"
             if self.event_start is not None:
                 rng += f" entries [{self.event_start}, {self.event_stop})"
-        return f"{self.stage} failure in {where}{rng}: {self.exception_type}: {self.message}"
+        tries = f" after {self.attempts} attempts" if self.attempts > 1 else ""
+        return (f"{self.stage} failure in {where}{rng}{tries} [{self.classification}]: "
+                f"{self.exception_type}: {self.message}")
+
+
+def _classify(exc):
+    from analyzer.core.retry import classifyException
+
+    try:
+        return classifyException(exc)
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+@define
+class RetryRecord:
+    """A unit of work (chunk or file preparation) that needed retries."""
+
+    stage: str
+    output_name: str | None
+    file_path: str | None
+    event_start: int | None
+    event_stop: int | None
+    attempts: int
+    recovered: bool
+    errors: list[str] = field(factory=list)
+
+
+def failureSignature(failure):
+    """Exception type and message with numbers and paths normalized."""
+    msg = re.sub(r"\S*[/\\]\S*", "<path>", failure.message)
+    msg = re.sub(r"\d+", "<n>", msg)
+    return (failure.stage, failure.exception_type, msg[:200])
 
 
 # ------------------------------------------------------------ intervals
@@ -138,6 +176,7 @@ class _TaskRecord:
     dataset_name: str
     sample_name: str
     dataset_n_events: int | None
+    sample_type: str | None
     # intended work: file -> list of ranges, or None for "the whole file"
     intended: dict[str, list[tuple[int, int]] | None]
     file_set: Any  # the executor's (mutated) file set, for prepared nevents
@@ -146,12 +185,19 @@ class _TaskRecord:
 
 
 class RunReport:
-    def __init__(self, strict: bool = False, max_sample_events: int | None = None):
+    def __init__(self, strict: bool = False, max_sample_events: int | None = None,
+                 fail_fast: int | None = None):
         self.strict = strict
         self.max_sample_events = max_sample_events
         self.tasks: dict[str, _TaskRecord] = {}
         self.failures: list[ProcessingFailure] = []
         self._tb_signatures: set = set()
+        self.retries: list[RetryRecord] = []
+        # fail-fast: abort after this many *deterministic* failures with one signature
+        self.fail_fast = fail_fast
+        self._deterministic_counts: dict = {}
+        self.abort_reason: str | None = None
+        self.preflight: dict | None = None
 
     # -- registration -------------------------------------------------
     def registerTasks(self, tasks):
@@ -163,16 +209,41 @@ class RunReport:
             }
             rec = self.tasks.get(task.output_name)
             if rec is None:
+                st = meta.get("sample_type")
                 self.tasks[task.output_name] = _TaskRecord(
                     task.output_name, meta["dataset_name"], meta["sample_name"],
-                    meta.get("n_events"), intended, task.file_set,
+                    meta.get("n_events"), getattr(st, "value", st), intended, task.file_set,
                 )
             else:  # same sample split over several tasks
                 rec.intended.update(intended)
 
     # -- events ---------------------------------------------------------
+    def recordRetries(self, stage, retried, recovered, *, output_name=None, file_path=None,
+                      event_start=None, event_stop=None, attempts=None):
+        """Retried attempts of one unit (``analyzer.core.retry.AttemptRecord``s);
+        ``recovered``: the final attempt succeeded."""
+        if not retried:
+            return
+        self.retries.append(RetryRecord(
+            stage, output_name, file_path, event_start, event_stop,
+            attempts if attempts is not None else len(retried) + 1, recovered,
+            [f"{r.exception_type}: {r.message[:200]}" for r in retried]))
+
+    @property
+    def abortRequested(self):
+        return self.abort_reason is not None
+
     def recordFailure(self, failure: ProcessingFailure):
         self.failures.append(failure)
+        if self.fail_fast and failure.classification == "deterministic":
+            sig = failureSignature(failure)
+            n = self._deterministic_counts.get(sig, 0) + 1
+            self._deterministic_counts[sig] = n
+            if n >= self.fail_fast and self.abort_reason is None:
+                self.abort_reason = (
+                    f"fail-fast: {n} deterministic {failure.stage} failures with the same "
+                    f"signature ({failure.exception_type}: {failure.message[:150]})")
+                logger.error(f"{self.abort_reason}; remaining work is not started")
         signature = (failure.stage, failure.exception_type, failure.message[:200])
         if failure.traceback and signature not in self._tb_signatures:
             self._tb_signatures.add(signature)
@@ -335,6 +406,14 @@ class RunReport:
             **totals,
             samples=samples,
             failures=[asdict(f) for f in self.failures],
+            retries=dict(
+                n_units_retried=len(self.retries),
+                n_recovered=sum(r.recovered for r in self.retries),
+                n_exhausted=sum(not r.recovered for r in self.retries),
+                records=[asdict(r) for r in self.retries],
+            ),
+            aborted=self.abort_reason,
+            preflight=self.preflight,
         )
 
     def summary(self) -> dict:

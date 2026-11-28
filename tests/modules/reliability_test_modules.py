@@ -40,3 +40,75 @@ class CountEvents(AnalyzerModule):
 
     def outputs(self, metadata):
         return []
+
+
+@define
+class NeedsColumn(AnalyzerModule):
+    """Declares ``column`` as an input (preflight schema tests)."""
+
+    column: str = "event"
+
+    def run(self, columns, params):
+        return columns, []
+
+    def inputs(self, metadata):
+        return [Column(self.column)]
+
+    def outputs(self, metadata):
+        return []
+
+
+FLAKY_CALLS: dict = {}
+
+
+@define
+class FlakyIO(AnalyzerModule):
+    """Raise ``kind`` for the first ``times`` attempts of each chunk (counted
+    per chunk start across attempts, in ``FLAKY_CALLS``)."""
+
+    kind: str = "transient"
+    times: int = 1
+    tag: str = "default"
+
+    def run(self, columns, params):
+        start = columns.metadata["chunk"]["event_start"]
+        key = (self.tag, start)
+        FLAKY_CALLS[key] = FLAKY_CALLS.get(key, 0) + 1
+        if FLAKY_CALLS[key] <= self.times:
+            if self.kind == "transient":
+                raise OSError("XRootD error: [ERROR] Operation expired in file x.root")
+            if self.kind == "unknown":
+                raise OSError("File did not open properly: [FATAL] Invalid address")
+            raise RuntimeError(f"deterministic failure at {start}")
+        return columns, []
+
+    def inputs(self, metadata):
+        return [Column("event")]
+
+    def outputs(self, metadata):
+        return []
+
+
+@define
+class RecordResults(AnalyzerModule):
+    """Emit a histogram, a cutflow and an event count (all events), so that a
+    later module failing in the same attempt leaves partially built results
+    (retry-isolation tests)."""
+
+    def run(self, columns, params):
+        import hist
+
+        from analyzer.core.results import Histogram, SelectionFlow
+
+        n = len(columns[Column("event")])
+        h = hist.Hist(hist.axis.Regular(1, 0.0, 1.0, name="x"), storage=hist.storage.Weight())
+        h.fill(x=[0.5] * n)
+        return columns, [Histogram("h_partial", axes=None, histogram=h),
+                         SelectionFlow("cutflow_partial", cuts=["all"], cutflow={"all": n}),
+                         ScaledEventCount("n_partial", float(n))]
+
+    def inputs(self, metadata):
+        return [Column("event")]
+
+    def outputs(self, metadata):
+        return []
