@@ -34,8 +34,11 @@ DEFAULT_BACKGROUNDS = (
     "qcd_inclusive_2024",
     "tt_hadronic_2024",
     "tt_semileptonic_2024",
+    "tt_dileptonic_2024",
+    "single_top_2024",
     "wjets_2024",
     "zjets_2024",
+    "diboson_2024",
 )
 
 
