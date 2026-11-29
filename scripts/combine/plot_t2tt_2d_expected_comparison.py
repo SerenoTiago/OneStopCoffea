@@ -85,6 +85,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Comparison CSV path (default: <output>_values.csv).",
     )
+    parser.add_argument(
+        "--run3-label",
+        default=r"Run 3: 13.6 TeV, 137 fb$^{-1}$",
+        help="First line of the Run-3 panel title (energy and luminosity of the limits CSV).",
+    )
     parser.add_argument("--limit-cmap", default="rainbow")
     parser.add_argument("--ratio-cmap", default="RdBu_r")
     parser.add_argument(
@@ -506,9 +511,11 @@ def main() -> int:
         run3_r_median[iy, ix] = row["contour_r_exp"]
         run3_r_p1[iy, ix] = row["contour_r_exp_p1"]
 
-    # The absent local point must remain visibly masked even though Run 2 has a bin.
+    # The absent local point must remain visibly masked even though Run 2 has a bin
+    # (productions before the 2026-11-28 FSNanov15 replacement lack it).
     missing_key = (1250.0, 1000.0)
-    if missing_key[0] in x_index and missing_key[1] in y_index:
+    if missing_key not in {(row["mstop"], row["mlsp"]) for row in run3_points} and \
+            missing_key[0] in x_index and missing_key[1] in y_index:
         ix, iy = x_index[missing_key[0]], y_index[missing_key[1]]
         if any(np.isfinite(grid[iy, ix]) for grid in (run3, run2, ratio)):
             raise ValueError("Known missing (1250,1000) point was unexpectedly filled")
@@ -533,8 +540,8 @@ def main() -> int:
         norm=limit_norm,
         cmap_name=args.limit_cmap,
         title=(
-            r"Run 3: 13.6 TeV, 137 fb$^{-1}$"
-            "\nMedian expected 95% CL upper limit"
+            args.run3_label
+            + "\nMedian expected 95% CL upper limit"
         ),
         formatter=format_limit,
         annotate=not args.no_annotations,
