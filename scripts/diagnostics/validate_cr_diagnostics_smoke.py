@@ -24,6 +24,12 @@ Checks (each prints PASS/FAIL; exit status 1 if any fails):
   met_ratio     PF/Calo and Puppi/Calo histograms equal an independent
                 re-histogramming of the saved per-event MET values
                 (orientation, edges, overflow, invalid denominators)
+  mindphi_kin   the shared minDelta-phi / correlation identities
+                (cr_mindphi_kinematic_checks.run_checks), plus: nominal
+                CRD_MinDPhi equals the min of the saved production
+                DeltaPhiHTMissJet1-4 values bin by bin, and each correlation
+                histogram equals an independent 2D re-histogramming of the
+                saved HT / HTmiss / MET values, flow bins included
 """
 
 from __future__ import annotations
@@ -42,10 +48,15 @@ sys.path.insert(0, str(REPO))
 
 from analyzer.core.results import loadResults  # noqa: E402
 from analyzer.modules.diagnostics.cr_detector_diagnostics import (  # noqa: E402
+    KIN_EDGES,
     MAGNITUDE_EDGES,
+    MINDPHI_EDGES,
     RATIO_EDGES,
     STAGES,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cr_mindphi_kinematic_checks import MINDPHI_RANGE, run_checks  # noqa: E402
 
 DATASET = "data_JetMET_2024"
 NOMINAL_1L_HISTS = ["MT", "LeptonPt", "PFMET", "JetHT", "JetN", "BJetN", "HTMiss", "SearchBinYield"]
@@ -79,6 +90,28 @@ def flow_sum(hh):
 
 def saved(pipe):
     return {k: np.asarray(v) for k, v in pipe["smoke_events"].data.items()}
+
+
+def central(hh):
+    """Nominal histogram without its variation axis (empty if no entries)."""
+    if "central" in list(hh.axes["variation"]):
+        return hh[{"variation": "central"}]
+    out = hh.project(*[a.name for a in hh.axes if a.name != "variation"])
+    out.reset()
+    return out
+
+
+def flow_hist(edges, *values):
+    """Independent N-dim histogram with under/overflow, via searchsorted."""
+    out = np.zeros([len(edges) + 1] * len(values))
+    idx = tuple(np.searchsorted(edges, np.asarray(v, dtype=float), side="right") for v in values)
+    np.add.at(out, idx, 1)
+    return out
+
+
+# saved-column name of each CRD_METvsHTMiss / CRD_METvsHT MET definition
+SAVED_MET = {"PuppiMET_Type1": "PuppiMET", "PuppiMET_NanoAOD": "PuppiMET_nano",
+             "PFMET": "PFMET", "CaloMET": "CaloMET"}
 
 
 def main():
@@ -250,6 +283,29 @@ def main():
                       got2.sum() == inrange.sum() and np.array_equal(
                           got2, np.histogram2d(calo[inrange], ev[other][inrange],
                                                bins=[MAGNITUDE_EDGES, MAGNITUDE_EDGES])[0]))
+
+            # ---- minDelta-phi and kinematic correlations ---------------
+            label = f"mindphi_kin:{s}:{p}"
+            nominal = {x: central(h(pipe, x)) for x in ("HTMiss", "JetHT", "PFMET") if x in pipe.results}
+            run_checks(check, label, lambda name: h(pipe, name), stage_n, p, nominal)
+            md = np.fmin.reduce(np.stack([ev[f"dphi{i}"].astype(float) for i in range(1, 5)]), axis=0)
+            got = h(pipe, "CRD_MinDPhi")["nom", :].values(flow=True)
+            check(f"{label}: CRD_MinDPhi[nom] == min of saved DeltaPhiHTMissJet1-4",
+                  np.array_equal(got, flow_hist(MINDPHI_EDGES, md)), f"{len(md)} events")
+            lo, hi = MINDPHI_RANGE[p]
+            if len(md):
+                check(f"{label}: saved minDelta-phi within ({lo}, {hi}]",
+                      bool(np.all((md > lo) & (md <= hi))), f"range [{md.min():.4f}, {md.max():.4f}]")
+                report.setdefault("info", {})[f"{s}:{p}:nom minDelta-phi == 0.50 exactly"] = int(np.sum(md == 0.5))
+            for met, col in SAVED_MET.items():
+                for name, x in (("CRD_METvsHTMiss", "HTMiss"), ("CRD_METvsHT", "HT")):
+                    got = h(pipe, name)[met, :, :].values(flow=True)
+                    check(f"{label}: {name}[{met}] == 2D re-histogram of saved {x}, {col}",
+                          np.array_equal(got, flow_hist(KIN_EDGES, ev[x], ev[col])),
+                          f"outside [0, 1500): {got.sum() - got[1:-1, 1:-1].sum():.0f}")
+            got = h(pipe, "CRD_HTMissVsHT").values(flow=True)
+            check(f"{label}: CRD_HTMissVsHT == 2D re-histogram of saved HT, HTMiss",
+                  np.array_equal(got, flow_hist(KIN_EDGES, ev["HT"], ev["HTMiss"])))
 
     report["totals"] = totals
     report["failures"] = failures

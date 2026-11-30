@@ -18,6 +18,10 @@ Pipelines (both run on every chunk of every data_JetMET_2024 sample):
   ``htmiss_dphi_inverted`` (InvertedHTMissDeltaPhiSelection, the logical NOT
   of the production Delta-phi decision).  Same diagnostics inserted.
 
+2026-11-29: the same pipelines also fill the minDelta-phi-binned jet maps and
+the nominal MET / HTmiss / HT correlations (``CRDetectorDiagnostic``); no
+selection changed.
+
 Set CRDIAG_CONDOR_LOG to choose the Condor log directory (the launcher puts
 it inside the campaign directory).
 """
@@ -32,7 +36,11 @@ REPO = Path(__file__).resolve().parents[2]
 PRODUCTION = REPO / "configurations" / "production" / "hadronic_susy"
 
 DATASET = "data_JetMET_2024"
-EXECUTOR = "lpc-dask-condor-6G-100000-fixed250-crdiag"
+# 200k-event chunks (2026-11-29): the per-chunk result is ~78 MB of dense
+# histograms (minDelta-phi maps), so fewer chunks halve the data merged between
+# workers; peak memory measured for one chunk (full config, single process):
+# 1.12 GB at 105k and 1.52 GB at 422k events, far below the 6 GB workers.
+EXECUTOR = "lpc-dask-condor-6G-200000-fixed250-crdiag"
 # FNAL first: every file missing from the 2026-10-26 data run has a FNAL disk
 # replica and none at T2_US_Wisconsin.
 LOCATION_PRIORITIES = ["T1_US_FNAL_Disk", "T2_US_Wisconsin", "T2_BE_IIHE"]
@@ -68,6 +76,12 @@ def _diagnostics(pipeline):
     hlt = pipeline[_index(pipeline, "SimpleHLT")]
     if hlt.get("triggers") != ["METMHT"] or hlt.get("selection_name") != "met_mht_trigger":
         raise RuntimeError(f"unexpected trigger: {hlt}")
+    # minDelta-phi uses the jets and columns of the production Delta-phi cut.
+    dphi = pipeline[_index(pipeline, "HTMissDeltaPhi")]
+    expected = {"jet_col": "goodJet", "htmiss_phi_col": "HTMissPhi",
+                "output_prefix": "DeltaPhiHTMissJet", "max_jets": 4}
+    if {k: dphi.get(k) for k in expected} != expected:
+        raise RuntimeError(f"unexpected HTMissDeltaPhi: {dphi}")
     return [
         {"module_name": "JetVetoMapJetFlags", "input_col": "Jet"},
         {
@@ -124,7 +138,7 @@ def executor():
         worker_memory="6GB",
         min_workers=250,
         max_workers=250,
-        chunk_size=100000,
+        chunk_size=200000,
         dashboard_address="localhost:8796",
         log_path=os.environ.get(
             "CRDIAG_CONDOR_LOG", str(REPO / "logs" / "condor" / "run3_2024_cr_diagnostics")

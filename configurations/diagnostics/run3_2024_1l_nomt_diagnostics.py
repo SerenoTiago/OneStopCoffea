@@ -48,7 +48,7 @@ REFERENCE = "susy_1l_cr"
 NOMT = "susy_1l_cr_noMT"
 REMOVED = "mt_lt_100"
 DATASET = main["DATASET"]
-EXECUTOR = main["EXECUTOR"]  # lpc-dask-condor-6G-100000-fixed250-crdiag
+EXECUTOR = main["EXECUTOR"]
 LOCATION_PRIORITIES = list(main["LOCATION_PRIORITIES"])
 
 # Resolved pipeline of the 2026-11-18 campaign, recorded at its launch.
@@ -153,7 +153,7 @@ if os.environ.get("CRDIAG_NO_REPLICA_OVERRIDE") != "1":
 
 # ---------------------------------------------------------------------------
 def executor():
-    ex = main["executor"]()  # 250 workers, 6 GB, 100k-event chunks
+    ex = main["executor"]()  # the 2026-11-21 campaign ran with 100k-event chunks
     ex["log_path"] = os.environ.get(
         "CRDIAG_CONDOR_LOG", str(REPO / "logs" / "condor" / "run3_2024_1l_nomt_diagnostics")
     )

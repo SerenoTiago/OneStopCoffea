@@ -64,8 +64,13 @@ def load_merged(path: Path = MERGED) -> dict:
 
 
 def cms_label(ax, merged, era="all", loc=0, fontsize=13):
-    lumi = merged["lumi"]["per_era"][era] if era != "all" else merged["lumi"]["effective"]
-    mplhep.cms.label(CMS_TEXT, data=True, lumi=f"{lumi:.1f}", com=13.6, ax=ax, loc=loc, fontsize=fontsize)
+    """CMS label with the effective luminosity; none for merged files written
+    without luminosity products (``verify_cr_campaign.py --no-lumi``, smoke
+    tests)."""
+    info = merged["lumi"]
+    lumi = None if info is None else (info["per_era"][era] if era != "all" else info["effective"])
+    mplhep.cms.label(CMS_TEXT, data=True, lumi=None if lumi is None else f"{lumi:.1f}",
+                     com=13.6, ax=ax, loc=loc, fontsize=fontsize)
 
 
 def status_note(merged, era="all"):
@@ -79,6 +84,24 @@ def save(fig, path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path.with_suffix(".png"), dpi=160, bbox_inches="tight")
     fig.savefig(path.with_suffix(".pdf"), bbox_inches="tight")
+    plt.close(fig)
+
+
+# Control-region directory names of the 2026-11-29 plot hierarchy.
+CR_DIR = {"susy_1l_cr": "1L_CR", "qcd_cr_ldp": "QCD_CR"}
+
+
+def era_root(era: str) -> Path:
+    """Plot root: <campaign>/plots for 2024C-I, plots/per_era/2024<X> per era."""
+    root = CAMPAIGN / "plots"
+    return root if era == "all" else root / "per_era" / f"2024{era}"
+
+
+def save_png_pdf(fig, directory: Path, name: str):
+    """Write directory/png/<name>.png and directory/pdf/<name>.pdf."""
+    for ext, kwargs in (("png", {"dpi": 160}), ("pdf", {})):
+        (directory / ext).mkdir(parents=True, exist_ok=True)
+        fig.savefig(directory / ext / f"{name}.{ext}", bbox_inches="tight", **kwargs)
     plt.close(fig)
 
 

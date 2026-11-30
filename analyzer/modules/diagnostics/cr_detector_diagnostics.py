@@ -66,8 +66,42 @@ Histograms (Double storage for data = unweighted counts, Weight for MC):
 * ``CRD_Consistency``       [check] built-in cross-checks; the mismatch bins
                             must be zero:
                             ``jvm_flag_mismatch`` (any(vetoMapHit) != not
-                            jet_veto_map), ``bjv_flag_mismatch`` (any bad jet
-                            != not bad_jet_veto), ``events`` (all events).
+                            jet_veto_map), ``bjv_flag_mismatch`` (production
+                            ``bad_jet_veto_mask``, including its malformed-jet
+                            check, != bad_jet_veto), ``mindphi_mismatch``
+                            (event minDelta-phi != min of the production
+                            DeltaPhiHTMissJet1-4 columns), ``mindphi_jet_mismatch``
+                            (Delta-phi of the selected minimum-Delta-phi jet !=
+                            event minDelta-phi), ``events`` (all events).
+
+Minimum-Delta-phi study (2026-11-29).  minDelta-phi is the event-level
+minimum |Delta-phi(jet, HTmiss)| over the (up to) four leading goodJets of
+the production Delta-phi selection, ordered by calibrated pT
+(``leading_jets``); the jet attaining it is the "minimum-Delta-phi jet".
+Every jet is filled at its EVENT's minDelta-phi, not at its own Delta-phi.
+Axis: 63 bins of 0.05 over [0, 3.15) (the whole physical range [0, pi]).
+
+* ``CRD_JetEtaPhiMinDPhi``  [stage, jetset, eta, phi, mindphi] jets, stages
+                            jvmN1 / nom / jvmRemoved; jetset ``htmissJet``,
+                            ``minDPhiJet`` (exactly one per event),
+                            ``vetoHit`` (Jet.vetoMapHit) and
+                            ``vetoCandidate``.  Summed over mindphi it equals
+                            CRD_JetEtaPhi / CRD_JetEtaPhiVetoHit.  Dense
+                            Double storage: 12 x 84 x 74 x 65 bins (flow
+                            included; the category axes have no overflow
+                            bin), ~39 MB per pipeline and chunk.  Unlimited
+                            storage is not used: any view() (e.g. the
+                            framework's approxSize) converts it to double.
+* ``CRD_MinDPhi``           [stage, mindphi] events, same stages.
+
+Kinematic correlations at the nominal stage only (2026-11-29), 25 GeV bins
+over [0, 1500) GeV with flow bins.  MET definitions: ``PuppiMET_Type1``
+(PuppiMET.pt, the recomputed Type-1 PUPPI MET of the analysis),
+``PuppiMET_NanoAOD`` (PuppiMET.pt_nano, as stored), ``PFMET``, ``CaloMET``.
+
+* ``CRD_METvsHTMiss``       [met, htmiss, met_pt] events.
+* ``CRD_METvsHT``           [met, ht, met_pt] events.
+* ``CRD_HTMissVsHT``        [ht, htmiss] events.
 """
 
 from __future__ import annotations
@@ -83,7 +117,12 @@ from attrs import define, field
 from analyzer.core.analysis_modules import AnalyzerModule
 from analyzer.core.columns import Column, addSelection
 from analyzer.core.results import Histogram
-from analyzer.modules.common.hadronic_susy import HTMissDeltaPhiSelection, delta_phi
+from analyzer.modules.common.hadronic_susy import (
+    HTMissDeltaPhiSelection,
+    bad_jet_veto_mask,
+    delta_phi,
+    leading_jets,
+)
 from analyzer.modules.common.jets import (
     jet_veto_map_candidates,
     jet_veto_map_hits,
@@ -121,6 +160,22 @@ TRIG_HTMISS_EDGES = np.concatenate(
     [np.arange(0.0, 600.0, 25.0), np.arange(600.0, 1000.0 + 1e-9, 100.0)]
 )
 TRIG_HT_EDGES = np.array([0, 300, 500, 750, 1000, 1250, 1500, 2000, 3000], dtype=float)
+
+# minDelta-phi study.  Explicit edges (not Regular) so that an edge value such
+# as 0.50 falls deterministically into the bin starting at it.
+MINDPHI_STAGES = ("jvmN1", "nom", "jvmRemoved")
+MINDPHI_JETSETS = ("htmissJet", "minDPhiJet", "vetoHit", "vetoCandidate")
+MINDPHI_EDGES = np.round(np.arange(64) * 0.05, 2)  # 0, 0.05, ..., 3.15
+MAX_DPHI_JETS = 4  # leading goodJets of the production Delta-phi selection
+
+# Kinematic correlations (nominal stage).
+KIN_EDGES = np.arange(0.0, 1500.0 + 1e-9, 25.0)
+KIN_MET = {
+    "PuppiMET_Type1": "PuppiMET.pt",
+    "PuppiMET_NanoAOD": "PuppiMET.pt_nano",
+    "PFMET": "PFMET.pt",
+    "CaloMET": "CaloMET.pt",
+}
 
 MET_COLUMNS = {
     "PFMET": "PFMET.pt",
@@ -163,6 +218,21 @@ def _veto_map(metadata):
 def _is_mc(metadata):
     sample_type = metadata.get("sample_type")
     return getattr(sample_type, "value", sample_type) == "MC"
+
+
+def min_delta_phi_jet(jets, htmiss_phi, max_jets=MAX_DPHI_JETS):
+    """(minDelta-phi per event as float64 numpy, the jet attaining it).
+
+    Same jets, order and Delta-phi expression as the production
+    ``leading_jet_delta_phi`` (``leading_jets`` + ``delta_phi(htmiss_phi,
+    jet phi)``); events with fewer than ``max_jets`` jets use the jets they
+    have.  Events without jets give NaN and a None jet.
+    """
+    lead = leading_jets(jets, max_jets)
+    dphi = delta_phi(htmiss_phi, lead.phi)
+    at = ak.argmin(dphi, axis=1, keepdims=True)
+    mindphi = ak.to_numpy(ak.fill_none(ak.firsts(dphi[at]), np.nan)).astype(float)
+    return mindphi, ak.firsts(lead[at])
 
 
 def _total_weight(columns, n):
@@ -246,7 +316,8 @@ class JetVetoMapJetFlags(AnalyzerModule):
 
 @define
 class CRDetectorDiagnostic(AnalyzerModule):
-    """Stage histograms for jet veto map, bad-jet veto, MET ratios and trigger."""
+    """Stage histograms for jet veto map, bad-jet veto, MET ratios, trigger,
+    minDelta-phi-binned jet maps and nominal kinematic correlations."""
 
     jvm_selection: str = "jet_veto_map"
     bjv_selection: str = "bad_jet_veto"
@@ -260,22 +331,31 @@ class CRDetectorDiagnostic(AnalyzerModule):
     ht_col: Column = field(factory=lambda: Column("HT"))
     htmiss_col: Column = field(factory=lambda: Column("HTMiss"))
     htmiss_phi_col: Column = field(factory=lambda: Column("HTMissPhi"))
+    # Jets and production columns of the Delta-phi selection (HTMissDeltaPhi).
+    dphi_jet_col: Column = field(factory=lambda: Column("goodJet"))
+    dphi_prefix: str = "DeltaPhiHTMissJet"
     pass_field: str = "passIDOrExempt"
     bad_jet_min_pt: float = 30.0
     bad_jet_max_abs_eta: float = 5.0
 
+    def _dphi_cols(self):
+        return [Column(f"{self.dphi_prefix}{i}") for i in range(1, MAX_DPHI_JETS + 1)]
+
     def inputs(self, metadata):
+        met = dict.fromkeys([*MET_COLUMNS.values(), *KIN_MET.values()])
         return [
             Column("Selection"),
             Column("Weights"),
             Column("HLT"),
             self.jet_col,
             self.htmiss_jet_col,
+            self.dphi_jet_col,
             self.njet_col,
             self.ht_col,
             self.htmiss_col,
             self.htmiss_phi_col,
-            *[Column(c) for c in MET_COLUMNS.values()],
+            *self._dphi_cols(),
+            *[Column(c) for c in met],
         ]
 
     def outputs(self, metadata):
@@ -380,9 +460,41 @@ class CRDetectorDiagnostic(AnalyzerModule):
             storage=hist.storage.Double(),
         )
         h_check = hist.Hist(
-            hist.axis.StrCategory(["events", "jvm_flag_mismatch", "bjv_flag_mismatch"], name="check"),
+            hist.axis.StrCategory(
+                ["events", "jvm_flag_mismatch", "bjv_flag_mismatch",
+                 "mindphi_mismatch", "mindphi_jet_mismatch"],
+                name="check",
+            ),
             storage=hist.storage.Double(),
         )
+
+        # minDelta-phi study.  Category axes without overflow bins: the
+        # 5D jet histogram is the largest output of the module.
+        md_stage_ax = hist.axis.StrCategory(list(MINDPHI_STAGES), name="stage", overflow=False)
+        md_ax = hist.axis.Variable(MINDPHI_EDGES, name="mindphi", label=r"Event min$\Delta\phi$")
+        h_md_jets = hist.Hist(
+            md_stage_ax,
+            hist.axis.StrCategory(list(MINDPHI_JETSETS), name="jetset", overflow=False),
+            eta_ax,
+            phi_ax,
+            md_ax,
+            storage=storage,
+        )
+        h_md_events = hist.Hist(md_stage_ax, md_ax, storage=storage)
+
+        # Kinematic correlations (nominal stage).
+        met_def_ax = hist.axis.StrCategory(list(KIN_MET), name="met", overflow=False)
+        kin = {
+            name: hist.axis.Variable(KIN_EDGES, name=name, label=label)
+            for name, label in (
+                ("htmiss", r"$H_T^{miss}$ [GeV]"),
+                ("ht", r"$H_T$ [GeV]"),
+                ("met_pt", r"$p_T^{miss}$ [GeV]"),
+            )
+        }
+        h_met_htmiss = hist.Hist(met_def_ax, kin["htmiss"], kin["met_pt"], storage=storage)
+        h_met_ht = hist.Hist(met_def_ax, kin["ht"], kin["met_pt"], storage=storage)
+        h_htmiss_ht = hist.Hist(kin["ht"], kin["htmiss"], storage=storage)
 
         # --- per-jet quantities -------------------------------------------
         jets = columns[self.jet_col]
@@ -396,15 +508,35 @@ class CRDetectorDiagnostic(AnalyzerModule):
         )
         n_hit = ak.to_numpy(ak.sum(hit, axis=1))
         n_bad = ak.to_numpy(ak.sum(bad, axis=1))
+        htmiss_phi = columns[self.htmiss_phi_col]
+        mindphi, min_jet = min_delta_phi_jet(columns[self.dphi_jet_col], htmiss_phi)
 
         # Built-in consistency with the production event-level decisions.
+        # The bad-jet veto is re-evaluated with the production function
+        # itself (it also rejects malformed jets, which ``bad`` cannot see).
         jvm = sel_values[self.jvm_selection]
         bjv = sel_values[self.bjv_selection]
+        bjv_ref = ak.to_numpy(
+            bad_jet_veto_mask(jets, self.pass_field, self.bad_jet_min_pt, self.bad_jet_max_abs_eta)
+        )
+        production_min = np.fmin.reduce(
+            np.stack([ak.to_numpy(columns[c]).astype(float) for c in self._dphi_cols()]), axis=0
+        )
+        # NaN-filled only after the (float32) arithmetic, as in production.
+        min_jet_dphi = ak.to_numpy(
+            ak.fill_none(delta_phi(htmiss_phi, min_jet.phi), np.nan)
+        ).astype(float)
+
+        def n_differ(a, b):
+            """Events where a != b, NaN == NaN."""
+            return float(np.sum(~((a == b) | (np.isnan(a) & np.isnan(b)))))
+
         h_check.fill(check="events", weight=float(n))
         h_check.fill(check="jvm_flag_mismatch", weight=float(np.sum((n_hit > 0) == jvm)))
-        h_check.fill(check="bjv_flag_mismatch", weight=float(np.sum((n_bad > 0) == bjv)))
+        h_check.fill(check="bjv_flag_mismatch", weight=float(np.sum(bjv_ref != bjv)))
+        h_check.fill(check="mindphi_mismatch", weight=n_differ(mindphi, production_min))
+        h_check.fill(check="mindphi_jet_mismatch", weight=n_differ(min_jet_dphi, mindphi))
 
-        htmiss_phi = columns[self.htmiss_phi_col]
         njet = ak.to_numpy(columns[self.njet_col]).astype(float)
         ht = ak.to_numpy(columns[self.ht_col]).astype(float)
         htmiss = ak.to_numpy(columns[self.htmiss_col]).astype(float)
@@ -465,6 +597,39 @@ class CRDetectorDiagnostic(AnalyzerModule):
                     pair=pair_name, stage=stage, calomet=calo[mask], other=met[other][mask], weight=w_evt
                 )
 
+        # --- minDelta-phi study -------------------------------------------
+        # Every jet is filled at its event's minDelta-phi.
+        jet_mindphi = ak.broadcast_arrays(mindphi, jets.pt)[0]
+        htmiss_mindphi = ak.broadcast_arrays(mindphi, htmiss_jets.pt)[0]
+        all_htmiss = ak.ones_like(htmiss_jets.pt, dtype=bool)
+        min_jet_eta = ak.to_numpy(ak.fill_none(min_jet.eta, np.nan)).astype(float)
+        min_jet_phi = ak.to_numpy(ak.fill_none(min_jet.phi, np.nan)).astype(float)
+        has_min_jet = ~np.isnan(mindphi)
+        for stage in MINDPHI_STAGES:
+            mask = stages[stage]
+            if not mask.any():
+                continue
+            h_md_events.fill(stage=stage, mindphi=mindphi[mask], weight=weights[mask])
+            for jetset, collection, selected, md in (
+                ("htmissJet", htmiss_jets, all_htmiss, htmiss_mindphi),
+                ("vetoHit", jets, hit, jet_mindphi),
+                ("vetoCandidate", jets, candidate, jet_mindphi),
+            ):
+                eta, phi, md_j, w = jet_fill(mask, selected, collection.eta, collection.phi, md)
+                h_md_jets.fill(stage=stage, jetset=jetset, eta=eta, phi=phi, mindphi=md_j, weight=w)
+            one = mask & has_min_jet
+            h_md_jets.fill(stage=stage, jetset="minDPhiJet", eta=min_jet_eta[one],
+                           phi=min_jet_phi[one], mindphi=mindphi[one], weight=weights[one])
+
+        # --- kinematic correlations (nominal stage) ------------------------
+        nom = stages["nom"]
+        w_nom = weights[nom]
+        met_kin = {k: ak.to_numpy(columns[Column(v)]).astype(float) for k, v in KIN_MET.items()}
+        for name, values in met_kin.items():
+            h_met_htmiss.fill(met=name, htmiss=htmiss[nom], met_pt=values[nom], weight=w_nom)
+            h_met_ht.fill(met=name, ht=ht[nom], met_pt=values[nom], weight=w_nom)
+        h_htmiss_ht.fill(ht=ht[nom], htmiss=htmiss[nom], weight=w_nom)
+
         # --- trigger efficiency -------------------------------------------
         hlt = columns["HLT"]
         hlt_fields = set(hlt.fields)
@@ -506,4 +671,9 @@ class CRDetectorDiagnostic(AnalyzerModule):
             Histogram("CRD_TrigEff", axes=[], histogram=h_trig),
             Histogram("CRD_HLTAvailable", axes=[], histogram=h_hlt),
             Histogram("CRD_Consistency", axes=[], histogram=h_check),
+            Histogram("CRD_JetEtaPhiMinDPhi", axes=[], histogram=h_md_jets),
+            Histogram("CRD_MinDPhi", axes=[], histogram=h_md_events),
+            Histogram("CRD_METvsHTMiss", axes=[], histogram=h_met_htmiss),
+            Histogram("CRD_METvsHT", axes=[], histogram=h_met_ht),
+            Histogram("CRD_HTMissVsHT", axes=[], histogram=h_htmiss_ht),
         ]

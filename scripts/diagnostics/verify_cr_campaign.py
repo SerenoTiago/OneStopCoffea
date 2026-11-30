@@ -18,15 +18,27 @@ that no chunk was counted twice.  Then checks, per sample and per pipeline:
 * veto-map occupancy: no veto-candidate jet in a vetoed cell and no veto-hit
   jet at nom / bjvN1 / bjvRemoved; all veto-hit jets in vetoed cells;
 * MET ratios: no underflow; ratio entries (incl. overflow) + invalid
-  denominators == stage event count.
+  denominators == stage event count;
+* minDelta-phi and kinematic correlations (cr_mindphi_kinematic_checks.py):
+  consistency counters, sums over minDelta-phi == inclusive maps, one
+  minimum-Delta-phi jet per event, CR-specific minDelta-phi range,
+  N-1 == nominal + removed, correlation totals (incl. flow) == N(nom) and
+  projections == nominal HTMiss / JetHT (/ PFMET) histograms.
 
-Writes <campaign>/plots/verification.json, verification.txt and
-merged_histograms.pkl ({"all"|era: {pipeline: {hist: hist.Hist}}} plus
-cutflows, lumi, completeness).  Exit 1 if any check fails.
+Writes <out>/verification.json, verification.txt and merged_histograms.pkl
+({"all"|era: {pipeline: {hist: hist.Hist}}} plus cutflows, lumi,
+completeness), <out> defaulting to <campaign>/plots.  Histograms are merged
+per era and combined only (no per-sample copies).  Exit 1 if any check fails.
+
+Results written before 2026-11-29 lack the minDelta-phi / correlation
+histograms: verify those campaigns with the script version in their
+provenance.  Smoke test: --results <dir> --expect-samples N --no-lumi
+--out <dir>.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import glob
 import json
@@ -44,11 +56,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analyzer.core.results import loadResults  # noqa: E402
 from cr_diagnostics_common import CAMPAIGN, DATASET, ERAS, PIPELINES, STAGES, era_of  # noqa: E402
+from cr_mindphi_kinematic_checks import NEW_HISTS, run_checks  # noqa: E402
 
 CRD = [
     "CRD_JetEtaPhi", "CRD_JetEtaPhiVetoHit", "CRD_NVetoHitJets", "CRD_JetN", "CRD_BadJetPt",
     "CRD_BadJetEta", "CRD_BadJetDPhiHTMiss", "CRD_NBadJets", "CRD_METRatio", "CRD_METRatioInvalid",
-    "CRD_METMagnitude", "CRD_TrigEff", "CRD_HLTAvailable", "CRD_Consistency",
+    "CRD_METMagnitude", "CRD_TrigEff", "CRD_HLTAvailable", "CRD_Consistency", *NEW_HISTS,
 ]
 NOMINAL = {
     "susy_1l_cr": ["MT", "LeptonPt", "PFMET", "JetHT", "JetN", "BJetN", "HTMiss", "SearchBinYield"],
@@ -111,24 +124,37 @@ def per_era_lumi():
 
 
 def main():
-    dirs = sorted(p for p in (CAMPAIGN / "results").iterdir() if p.is_dir())
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--results", nargs="+", type=Path,
+                    help="result directories (default: every directory in <campaign>/results)")
+    ap.add_argument("--expect-samples", type=int, default=16)
+    ap.add_argument("--no-lumi", action="store_true",
+                    help="no luminosity products (smoke test): figures carry no luminosity")
+    ap.add_argument("--out", type=Path, default=CAMPAIGN / "plots")
+    args = ap.parse_args()
+
+    dirs = args.results or sorted(p for p in (CAMPAIGN / "results").iterdir() if p.is_dir())
     files = sorted(f for d in dirs for f in glob.glob(str(d / "*.result")))
     res = loadResults(files)  # raises ResultIntegrityError on overlapping chunks
     check("load: all result files load together without overlapping chunks", True,
           f"{len(files)} files from {[d.name for d in dirs]}")
 
     samples = sorted(res[DATASET].results)
-    check("samples: 16 samples", len(samples) == 16, len(samples))
+    check(f"samples: {args.expect_samples} samples", len(samples) == args.expect_samples, len(samples))
+    eras = [e for e in ERAS if any(era_of(s) == e for s in samples)]
     vm = {}
-    merged = {"all": defaultdict(dict), **{e: defaultdict(dict) for e in ERAS}}
-    flows = {"all": {}, **{e: {} for e in ERAS}}
-    processed = {"all": [0, 0], **{e: [0, 0] for e in ERAS}}
+    merged = {"all": defaultdict(dict), **{e: defaultdict(dict) for e in eras}}
+    flows = {"all": {}, **{e: {} for e in eras}}
+    processed = {"all": [0, 0], **{e: [0, 0] for e in eras}}
     partial_files = []
     per_sample = {}
+    veto_map_payloads = set()
 
     for s in samples:
         sd = res[DATASET][s]
         era = era_of(s)
+        info = sd.metadata["era"]["jet_veto_map"]
+        veto_map_payloads.add((info["file"], info["name"]))
         done, want = int(sd["_provenance"].chunked_events), int(sd.metadata["n_events"])
         for key in ("all", era):
             processed[key][0] += done
@@ -178,7 +204,7 @@ def main():
                 for c, v in flow.n_minus_one.items():
                     fk["n_minus_one"][c] += int(v)
 
-    for key in ["all"] + ERAS:
+    for key in ["all"] + eras:
         frac = processed[key][0] / processed[key][1]
         lines.append(f"processed {key}: {processed[key][0]} / {processed[key][1]} ({100 * frac:.4f}%)")
     complete = processed["all"][0] == processed["all"][1]
@@ -186,7 +212,10 @@ def main():
 
     # ---- per-key consistency of merged histograms ---------------------------
     stage_table = {}
-    for key in ["all"] + ERAS:
+    check("jet veto map: one payload for all samples", len(veto_map_payloads) == 1,
+          sorted(veto_map_payloads))
+    ((vm_file, vm_name),) = sorted(veto_map_payloads)[:1]
+    for key in ["all"] + eras:
         for p in PIPELINES:
             H = merged[key][p]
             flow = flows[key][p]
@@ -212,8 +241,7 @@ def main():
                 check(f"{key}:{p}: no veto-hit jets at {st}", hit[st, :, :].values(flow=True).sum() == 0)
             em = H["CRD_JetEtaPhi"]
             if "vetoed" not in vm:
-                corr = correctionlib.CorrectionSet.from_file(
-                    str(CAMPAIGN / "provenance" / "jetvetomaps.json.gz"))["Summer24Prompt24_RunBCDEFGHI_V1"]
+                corr = correctionlib.CorrectionSet.from_file(vm_file)[vm_name]
                 ee, pp = np.meshgrid(em.axes["eta"].centers, em.axes["phi"].centers, indexing="ij")
                 vm["vetoed"] = corr.evaluate("jetvetomap", ee.ravel(), pp.ravel()).reshape(ee.shape) != 0
                 vm["eta_edges"], vm["phi_edges"] = em.axes["eta"].edges, em.axes["phi"].edges
@@ -239,11 +267,14 @@ def main():
                     check(f"{key}:{p}: {pair} {st}: 2D entries (incl. flow) == events",
                           mag[pair, st, :, :].values(flow=True).sum() == n[st])
 
-    lumi = per_era_lumi()
-    out = CAMPAIGN / "plots"
+            nominal = {x: H[x] for x in ("HTMiss", "JetHT", "PFMET") if x in H}
+            run_checks(check, f"{key}:{p}", H.__getitem__, n, p, nominal)
+
+    lumi = None if args.no_lumi else per_era_lumi()
+    out = args.out
     out.mkdir(parents=True, exist_ok=True)
     completeness = {"all": processed["all"][0] / processed["all"][1],
-                    "per_era": {e: processed[e][0] / processed[e][1] for e in ERAS}}
+                    "per_era": {e: processed[e][0] / processed[e][1] for e in eras}}
     payload = {
         "hists": {k: dict(v) for k, v in merged.items()},
         "flows": {k: {p: {"cuts": f["cuts"], "cutflow": dict(f["cutflow"]), "n_minus_one": dict(f["n_minus_one"])}
@@ -273,7 +304,8 @@ def main():
     (out / "verification.txt").write_text("\n".join(lines) + "\n")
     n_pass = sum(1 for x in lines if x.startswith("[PASS]"))
     print(f"{n_pass} checks passed, {len(failures)} failed; complete={complete}; "
-          f"partial files {len(partial_files)}; L_eff {lumi['effective']:.3f} fb^-1")
+          f"partial files {len(partial_files)}; "
+          + (f"L_eff {lumi['effective']:.3f} fb^-1" if lumi else "no luminosity (--no-lumi)"))
     return 1 if failures else 0
 
 

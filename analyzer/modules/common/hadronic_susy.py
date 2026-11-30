@@ -76,9 +76,17 @@ def transverse_mass(pt, phi, met_pt, met_phi):
     return 2.0 * np.sqrt(pt * met_pt) * np.abs(np.sin(0.5 * delta_phi(phi, met_phi)))
 
 
+def leading_jets(jets, max_jets=4):
+    """The ``max_jets`` highest-pT jets of each event, in descending pT.
+
+    ``goodJet`` keeps the NanoAOD (pre-JEC) order, so the Delta-phi jets are
+    defined by this sort of the calibrated pT, not by the collection order.
+    """
+    return jets[ak.argsort(jets.pt, axis=1, ascending=False)][:, :max_jets]
+
+
 def leading_jet_delta_phi(htmiss_phi, jets, max_jets=4):
-    jets = jets[ak.argsort(jets.pt, axis=1, ascending=False)]
-    padded = ak.pad_none(jets.phi, max_jets, axis=1)
+    padded = ak.pad_none(leading_jets(jets, max_jets).phi, max_jets, axis=1)
     ret = []
     for idx in range(max_jets):
         dphi = delta_phi(htmiss_phi, padded[:, idx])

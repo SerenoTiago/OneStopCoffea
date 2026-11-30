@@ -7,9 +7,10 @@ additions used by scripts/diagnostics/validate_cr_diagnostics_smoke.py:
   genWeight, golden JSON) with the NOMINAL Delta-phi cut, to test that the
   inverted-Delta-phi selection partitions the events passing the other cuts.
 * ``SaveCols`` after ``SelectOnColumns`` in all three pipelines: run, lumi,
-  event and the three MET magnitudes of the selected (``nom``) events, to test
-  exclusivity event by event and to re-histogram the MET ratios
-  independently.
+  event, the MET magnitudes (incl. the stored NanoAOD PUPPI MET), HT, HTmiss
+  and the four production Delta-phi columns of the selected (``nom``) events,
+  to test exclusivity event by event and to re-histogram the MET ratios, the
+  event minDelta-phi and the kinematic correlations independently.
 """
 
 import runpy
@@ -27,6 +28,10 @@ SAVE = {
         "PFMET": "PFMET.pt",
         "PuppiMET": "PuppiMET.pt",
         "CaloMET": "CaloMET.pt",
+        "PuppiMET_nano": "PuppiMET.pt_nano",
+        "HT": "HT",
+        "HTMiss": "HTMiss",
+        **{f"dphi{i}": f"DeltaPhiHTMissJet{i}" for i in range(1, 5)},
     },
 }
 
