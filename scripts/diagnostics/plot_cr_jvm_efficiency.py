@@ -11,8 +11,9 @@ minDelta-phi interval of the jet veto map heatmaps
 with Clopper-Pearson 68.3% intervals (the nominal events are a subset of
 the N-1 events).  Intervals outside the region a CR's Delta-phi cut allows
 are shaded, not plotted; zero-denominator intervals get no point (empty
-efficiency in the CSV).  The 1L inclusive interval minDelta-phi >= 1.00 is
-drawn in its own panel, not as a 0.05 bin.
+efficiency in the CSV).  With the default (fine) 1L intervals, the inclusive
+interval minDelta-phi >= 1.00 is drawn in its own panel, not as a 0.05 bin;
+with CRDIAG_1L_INTERVALS=wide the x axis covers the whole range up to pi.
 
 Checks (exit 1 on failure): per CR, the interval sums of N-1 / nominal /
 removed equal the CRD_MinDPhi stage totals and the campaign yields (the
@@ -25,6 +26,7 @@ jvm_survival_efficiency.csv.
 
 from __future__ import annotations
 
+import argparse
 import csv
 import sys
 from pathlib import Path
@@ -36,13 +38,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cr_diagnostics_common import CR_DIR, PIPELINES, cms_label, era_root, load_merged, save_png_pdf, style  # noqa: E402
 from cr_mindphi_kinematic_checks import MINDPHI_RANGE  # noqa: E402
-from plot_cr_mindphi_jet_veto_map import BIN, MINDPHI, intervals  # noqa: E402
+from plot_cr_mindphi_jet_veto_map import BIN, LAST_BIN, MINDPHI, intervals  # noqa: E402
 
 import matplotlib.pyplot as plt  # noqa: E402
 
 OUT = era_root("all") / "jet_veto_map" / "efficiency"
 COLOR = {"susy_1l_cr": "tab:blue", "qcd_cr_ldp": "tab:orange"}
-MAIN_RANGE = (0.0, 1.0)  # x range of the 0.05 intervals; >= 1.00 has its own panel
 
 
 def table(merged, p):
@@ -54,7 +55,7 @@ def table(merged, p):
         sl = slice(first, last + 1)
         a, k, r = n1[sl].sum(), nom[sl].sum(), rem[sl].sum()
         lo = first * BIN
-        if tag.startswith("ge_"):  # 1L: minDelta-phi >= 1.00, up to pi
+        if last == LAST_BIN:  # 1L: the last stored bin [3.10, 3.15) ends at pi
             hi, high_inclusive = np.pi, True
         else:  # QCD last interval ends at the CR limit 0.50, inclusive
             hi = round(min((last + 1) * BIN, MINDPHI_RANGE[p][1]), 2)
@@ -106,27 +107,31 @@ def draw(axes, rows, p, label=None, offset=0.0):
         label = None
 
 
-def shade_inaccessible(ax, p):
+def shade_inaccessible(ax, p, xmax):
     lo, hi = MINDPHI_RANGE[p]
     kw = dict(facecolor="0.9", hatch="//", edgecolor="0.6", lw=0.5, zorder=0)
-    if lo > MAIN_RANGE[0]:
-        ax.axvspan(MAIN_RANGE[0], lo, **kw, label="inaccessible ($\\Delta\\phi$ selection)")
-    if hi < MAIN_RANGE[1]:
-        ax.axvspan(hi, MAIN_RANGE[1], **kw, label="inaccessible ($\\Delta\\phi$ selection)")
+    if lo > 0.0:
+        ax.axvspan(0.0, lo, **kw, label="inaccessible ($\\Delta\\phi$ selection)")
+    if hi < xmax:
+        ax.axvspan(hi, xmax, **kw, label="inaccessible ($\\Delta\\phi$ selection)")
 
 
 def figure(merged, pipelines, title, all_rows, ylim):
-    with_incl = "susy_1l_cr" in pipelines
+    # A separate panel only for the fine 1L binning's inclusive minDelta-phi >= 1.00
+    # interval; with intervals up to pi, the x axis covers the whole range.
+    plotted = [r for p in pipelines for r in all_rows[p]]
+    with_incl = any(r["tag"].startswith("ge_") for r in plotted)
+    xmax = np.pi if any(r["mindphi_high"] > 1.0 and not r["tag"].startswith("ge_") for r in plotted) else 1.0
     fig, axes = plt.subplots(1, 2 if with_incl else 1, figsize=(12 if with_incl else 10.5, 7.5),
                              gridspec_kw={"width_ratios": [6, 1]} if with_incl else None,
                              sharey=True, constrained_layout=True)
     axes = list(np.atleast_1d(axes)) + ([None] if not with_incl else [])
     for p in pipelines:
         if len(pipelines) == 1:
-            shade_inaccessible(axes[0], p)
+            shade_inaccessible(axes[0], p, xmax)
         draw(axes, all_rows[p], p, label=PIPELINES[p], offset=0.0)
     ax = axes[0]
-    ax.set_xlim(*MAIN_RANGE)
+    ax.set_xlim(0.0, xmax)
     ax.set_ylim(*ylim)
     ax.set_xlabel(f"Event {MINDPHI}")
     ax.set_ylabel("JVM survival efficiency  N(nom) / N(N$-$1)", fontsize=20)
@@ -149,6 +154,10 @@ def figure(merged, pipelines, title, all_rows, ylim):
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--pipelines", nargs="+", default=list(PIPELINES), choices=list(PIPELINES),
+                    help="control regions of the standalone figures (the overlay and the CSV always have both)")
+    args = ap.parse_args()
     merged = load_merged()
     if merged["lumi"] is None:
         sys.exit("no luminosity in merged_histograms.pkl")
@@ -158,7 +167,7 @@ def main():
 
     effs = [r[k] for rs in rows.values() for r in rs for k in ("eff_low", "eff_high") if np.isfinite(r[k])]
     ylim = (max(0.0, min(effs) - 0.05), min(1.02, max(effs) + 0.05))
-    for p in PIPELINES:
+    for p in args.pipelines:
         fig = figure(merged, [p], f"{PIPELINES[p]} | jet veto map survival vs event {MINDPHI}", rows, ylim)
         save_png_pdf(fig, OUT, f"{CR_DIR[p]}_jvm_survival_efficiency_vs_mindphi")
     fig = figure(merged, list(PIPELINES), f"1L CR and QCD CR | jet veto map survival vs event {MINDPHI}", rows, ylim)

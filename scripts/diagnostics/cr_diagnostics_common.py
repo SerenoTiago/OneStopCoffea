@@ -92,8 +92,10 @@ CR_DIR = {"susy_1l_cr": "1L_CR", "qcd_cr_ldp": "QCD_CR"}
 
 
 def era_root(era: str) -> Path:
-    """Plot root: <campaign>/plots for 2024C-I, plots/per_era/2024<X> per era."""
-    root = CAMPAIGN / "plots"
+    """Plot root: <campaign>/plots for 2024C-I, plots/per_era/2024<X> per era.
+    CRDIAG_PLOTS_DIR writes the figures elsewhere (e.g. a re-binned copy);
+    the input is always <campaign>/plots/merged_histograms.pkl."""
+    root = Path(os.environ.get("CRDIAG_PLOTS_DIR", CAMPAIGN / "plots"))
     return root if era == "all" else root / "per_era" / f"2024{era}"
 
 

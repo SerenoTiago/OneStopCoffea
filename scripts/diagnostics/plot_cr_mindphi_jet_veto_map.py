@@ -24,6 +24,7 @@ Output: <root>/jet_veto_map/<family>/<CR>/{png,pdf}/, <root> = <campaign>/plots
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -43,19 +44,34 @@ ETA_RANGE = (-5.2, 5.2)  # htmissJet plotting range of plot_cr_jet_eta_phi.py
 MINDPHI = r"min$\Delta\phi$"
 
 
+LAST_BIN = 62  # stored bin [3.10, 3.15): minDelta-phi <= pi
+# 1L intervals over the whole accessible range (0.30, pi], selected with
+# CRDIAG_1L_INTERVALS=wide; the last two are wider than 0.20 so that the final
+# one is not too narrow.  Edges in radians, multiples of the 0.05 bins.
+WIDE_1L_EDGES = (0.30, 0.50, 0.70, 0.90, 1.10, 1.30, 1.50, 1.70, 1.90, 2.10, 2.30, 2.50, 2.70, 2.95)
+
+
 def intervals(pipeline):
     """[(first bin, last bin inclusive, label, file tag)] per control region.
 
-    1L CR: minDelta-phi > 0.30 by its Delta-phi cut; 0.05 intervals up to 1.00
-    and one inclusive interval above.  QCD CR: minDelta-phi <= 0.50 by the
-    inverted cut; the last interval also takes the bin [0.50, 0.55), which can
-    only hold events at exactly 0.50 (verified by the campaign checks)."""
+    1L CR: minDelta-phi > 0.30 by its Delta-phi cut.  Default (fine): 0.05
+    intervals up to 1.00 and one inclusive interval above.  With
+    CRDIAG_1L_INTERVALS=wide: WIDE_1L_EDGES, the last interval up to pi.
+    QCD CR: minDelta-phi <= 0.50 by the inverted cut; the last interval also
+    takes the bin [0.50, 0.55), which can only hold events at exactly 0.50
+    (verified by the campaign checks)."""
     def one(i):
         lo, hi = i * BIN, (i + 1) * BIN
         return (i, i, f"{lo:.2f} $\\leq$ {MINDPHI} < {hi:.2f}", f"{lo:.2f}_{hi:.2f}".replace(".", "p"))
 
+    if pipeline == "susy_1l_cr" and os.environ.get("CRDIAG_1L_INTERVALS", "fine") == "wide":
+        first = [round(e / BIN) for e in WIDE_1L_EDGES] + [LAST_BIN + 1]
+        out = [(a, b - 1, f"{a * BIN:.2f} $\\leq$ {MINDPHI} < {b * BIN:.2f}",
+                f"{a * BIN:.2f}_{b * BIN:.2f}".replace(".", "p")) for a, b in zip(first[:-2], first[1:-1])]
+        lo = WIDE_1L_EDGES[-1]
+        return out + [(first[-2], LAST_BIN, f"{lo:.2f} $\\leq$ {MINDPHI} $\\leq$ $\\pi$", f"{lo:.2f}_pi".replace(".", "p"))]
     if pipeline == "susy_1l_cr":
-        return [one(i) for i in range(6, 20)] + [(20, 62, f"{MINDPHI} $\\geq$ 1.00", "ge_1p00")]
+        return [one(i) for i in range(6, 20)] + [(20, LAST_BIN, f"{MINDPHI} $\\geq$ 1.00", "ge_1p00")]
     if pipeline == "qcd_cr_ldp":
         return [one(i) for i in range(0, 9)] + [(9, 10, f"0.45 $\\leq$ {MINDPHI} $\\leq$ 0.50", "0p45_0p50")]
     raise KeyError(pipeline)
@@ -132,6 +148,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--eras", nargs="+", default=["all"],
                     help="'all' (2024C-I, default) and/or single eras, e.g. C D")
+    ap.add_argument("--pipelines", nargs="+", default=list(PIPELINES), choices=list(PIPELINES))
     args = ap.parse_args()
     merged = load_merged()
     style()
@@ -139,7 +156,7 @@ def main():
     vetoed, eta, phi = vm["vetoed"], vm["eta_edges"], vm["phi_edges"]
     segs = veto_outline(vetoed, eta, phi)
     for era in args.eras:
-        for p in PIPELINES:
+        for p in args.pipelines:
             make(merged, era, p, segs, vetoed, eta, phi)
     print("wrote", [str(era_root(e) / "jet_veto_map") for e in args.eras])
 
