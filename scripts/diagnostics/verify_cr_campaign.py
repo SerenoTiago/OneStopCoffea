@@ -55,8 +55,9 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analyzer.core.results import loadResults  # noqa: E402
+from analyzer.utils.intervals import overlappingPairs  # noqa: E402
 from cr_diagnostics_common import CAMPAIGN, DATASET, ERAS, PIPELINES, STAGES, era_of  # noqa: E402
-from cr_mindphi_kinematic_checks import NEW_HISTS, run_checks  # noqa: E402
+from cr_mindphi_kinematic_checks import NEW_HISTS, fold_phi_edges, run_checks  # noqa: E402
 
 CRD = [
     "CRD_JetEtaPhi", "CRD_JetEtaPhiVetoHit", "CRD_NVetoHitJets", "CRD_JetN", "CRD_BadJetPt",
@@ -159,11 +160,24 @@ def main():
         for key in ("all", era):
             processed[key][0] += done
             processed[key][1] += want
-        for lfn, info in sd["_provenance"].file_set.files.items():
-            gaps = uncovered(info.nevents, info.chunks)
+        # Entry ranges per logical file, united over replica URLs (redirector
+        # patch rounds record the same file under a second URL).
+        by_lfn = {}
+        for url, info in sd["_provenance"].file_set.files.items():
+            lfn = "/store" + url.split("/store", 1)[1]
+            nev, chunks = by_lfn.get(lfn, (info.nevents, []))
+            if nev != info.nevents:
+                check(f"{s}: {lfn}: same event count for every replica", False, f"{nev} vs {info.nevents}")
+            by_lfn[lfn] = (nev, chunks + sorted(info.chunks or ()))
+        doubled = {lfn: overlappingPairs(chunks) for lfn, (_, chunks) in by_lfn.items()}
+        doubled = {k: v for k, v in doubled.items() if v}
+        check(f"{s}: no entry range processed twice across replica URLs", not doubled,
+              {k: v[:3] for k, v in list(doubled.items())[:3]} or "")
+        for lfn, (nev, chunks) in by_lfn.items():
+            gaps = uncovered(nev, chunks)
             if gaps:
-                partial_files.append({"sample": s, "file": "/store" + lfn.split("/store", 1)[1],
-                                      "nevents": info.nevents,
+                partial_files.append({"sample": s, "file": lfn,
+                                      "nevents": nev,
                                       "unprocessed_entry_ranges": gaps,
                                       "unprocessed_events": int(sum(b - a for a, b in gaps))})
         per_sample[s] = {"era": era, "processed": done, "n_events": want}
@@ -251,8 +265,10 @@ def main():
                 check(f"{key}:{p}: veto-candidate jets in vetoed cells at {st} == 0", v[vetoed].sum() == 0,
                       f"{v[vetoed].sum():.0f}")
             rem = hit["jvmRemoved", :, :]
-            check(f"{key}:{p}: veto-hit jets only in vetoed cells (in-range, no flow)",
-                  rem.values()[~vetoed].sum() == 0 and rem.values(flow=True).sum() == rem.values().sum())
+            cells, eta_flow = fold_phi_edges(rem.values(flow=True))
+            check(f"{key}:{p}: veto-hit jets only in vetoed cells (phi flow folded into edge cells, no eta flow)",
+                  cells[~vetoed].sum() == 0 and eta_flow == 0,
+                  f"{cells.sum():.0f} jets, {cells.sum() - rem.values().sum():.0f} at stored |phi| > pi")
 
             hr, hinv = H["CRD_METRatio"], H["CRD_METRatioInvalid"]
             for r in hr.axes["ratio"]:

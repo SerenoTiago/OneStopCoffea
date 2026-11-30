@@ -121,11 +121,17 @@ def processed_files(results_dirs):
         if meta["sample_type"] != "Data":
             raise ValueError(f"{sample} is not Data")
         das_path = meta.get("source", {}).get("das_path") if isinstance(meta.get("source"), dict) else None
-        files = {}
+        # A file can appear under several replica URLs (e.g. a redirector
+        # patch round): sum its processed entries over all of them.  Entry
+        # ranges never overlap across replicas (verify_cr_campaign.py and the
+        # completeness evaluation check it), so the sum is the file's count.
+        done, nevents = defaultdict(int), {}
         for key, info in data["_provenance"].file_set.files.items():
             lfn = "/store" + key.split("/store", 1)[1]
-            done = sum(b - a for a, b in (info.chunks or []))
-            files[lfn] = "full" if info.nevents is not None and done == info.nevents else ("none" if done == 0 else "partial")
+            done[lfn] += sum(b - a for a, b in (info.chunks or []))
+            nevents[lfn] = info.nevents
+        files = {lfn: "full" if nevents[lfn] is not None and n == nevents[lfn] else ("none" if n == 0 else "partial")
+                 for lfn, n in done.items()}
         samples[sample] = {"das_path": das_path, "n_events": meta["n_events"], "processed": data["_provenance"].chunked_events, "files": files}
     return samples, len(paths)
 

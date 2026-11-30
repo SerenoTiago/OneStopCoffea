@@ -56,7 +56,7 @@ from analyzer.modules.diagnostics.cr_detector_diagnostics import (  # noqa: E402
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cr_mindphi_kinematic_checks import MINDPHI_RANGE, run_checks  # noqa: E402
+from cr_mindphi_kinematic_checks import MINDPHI_RANGE, fold_phi_edges, run_checks  # noqa: E402
 
 DATASET = "data_JetMET_2024"
 NOMINAL_1L_HISTS = ["MT", "LeptonPt", "PFMET", "JetHT", "JetN", "BJetN", "HTMiss", "SearchBinYield"]
@@ -219,9 +219,9 @@ def main():
             for stage in ("nom", "bjvN1"):
                 check(f"post_veto:{s}:{p}:{stage} veto-hit jets == 0",
                       flow_sum(hit[stage, :, :]) == 0)
-            rem = hit["jvmRemoved", :, :].values()
-            check(f"post_veto:{s}:{p}:offending jets only in vetoed cells",
-                  float(rem[~vetoed].sum()) == 0 and flow_sum(hit["jvmRemoved", :, :]) == rem.sum(),
+            rem, eta_flow = fold_phi_edges(hit["jvmRemoved", :, :].values(flow=True))
+            check(f"post_veto:{s}:{p}:offending jets only in vetoed cells (phi flow folded into edge cells)",
+                  float(rem[~vetoed].sum()) == 0 and eta_flow == 0,
                   f"{rem.sum():.0f} offending jets, outside vetoed cells {rem[~vetoed].sum():.0f}")
             pre_c = hm["jvmN1", "vetoCandidate", :, :].values()
             report.setdefault("info", {})[f"{s}:{p}:jvmN1 candidates in vetoed cells"] = float(pre_c[vetoed].sum())

@@ -31,6 +31,21 @@ MINDPHI_RANGE = {
 DPHI_JET_MAX_ABS_ETA = 2.4  # goodJet acceptance (minimum-Delta-phi jets)
 
 
+def fold_phi_edges(values):
+    """eta x phi values with flow bins -> in-range cells, with the phi
+    under/overflow added to the first/last phi cell, and the eta flow sum.
+
+    NanoAOD stores phi with reduced precision (up to +-3.1416016, beyond the
+    veto map's +-pi edges).  The veto evaluation clamps such jets into the
+    edge cell (jets.py, 2026-11-27), but the histograms are filled with the
+    stored phi, so a correctly vetoing jet can sit in a phi flow bin.
+    """
+    cells = values[1:-1, 1:-1].copy()
+    cells[:, 0] += values[1:-1, 0]
+    cells[:, -1] += values[1:-1, -1]
+    return cells, float(values[0].sum() + values[-1].sum())
+
+
 def _flow(h):
     return h.values(flow=True)
 
